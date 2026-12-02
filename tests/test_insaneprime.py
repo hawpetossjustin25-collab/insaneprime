@@ -542,6 +542,20 @@ def test_a_main_scene_that_fails_when_it_starts_fails_the_check_with_real_godot(
                      + '\n[node name="Boom" type="Node" parent="."]\nscript = ExtResource("boom_1")\n', encoding="utf-8")
     r = h.check_game(p)
     assert r["ok"] is False and any("explode" in e or "SCRIPT ERROR" in e for e in r["errors"]), r
+    script.write_text("extends Node\nfunc _ready():\n\tprint(get_node(\"Missing\"))\n", encoding="utf-8")
+    r = h.check_game(p)
+    assert r["ok"] is False and any("Node not found" in e for e in r["errors"]), r
+
+
+def test_a_game_that_crashes_on_start_fails_the_check(hub, game, monkeypatch):
+    from insaneprime.apps import godot as g
+    monkeypatch.setattr(g.GodotControl, "_run", lambda self, args, timeout=None: subprocess.CompletedProcess(
+        args, 139 if "--quit-after" in args else 0, "", ""))
+    monkeypatch.setattr(g.GodotControl, "run_gdscript", lambda self, body, timeout=None: {
+        "ok": True, "result": {"ok": True, "scene": "res://scenes/main.tscn", "root": "Main", "nodes": []},
+        "errors": []})
+    r = hub.check_game(game)
+    assert r["ok"] is False and r["errors"] == ["Godot exited with code 139 while starting the game"]
 
 
 @needs_godot

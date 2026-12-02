@@ -397,6 +397,9 @@ def test_a_failed_install_leaves_the_working_program_in_place():
     assert tested < INSTALLER.index('throw "tests failed') < INSTALLER.index("Move-Item $app $old") \
         < INSTALLER.index("Move-Item $new $app")
     assert "Remove-Item -Recurse -Force $app" not in INSTALLER
+    swap = INSTALLER[INSTALLER.index("$old = Join-Path $root 'app.old'"):]
+    assert swap.index("$ErrorActionPreference = 'Stop'") < swap.index("Move-Item $app $old")
+    assert swap.index("catch {") < swap.index("Move-Item $old $app") < swap.rindex("Remove-Item -Recurse -Force $old")
 
 
 def test_the_installer_still_makes_the_icon_when_onedrive_isnt_set():
