@@ -1,0 +1,21 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+@pytest.fixture(autouse=True)
+def private_homes(tmp_path, monkeypatch):
+    """Tests never touch the real InsanePrime settings, games or Jarvis Book Writer's key on this computer."""
+    monkeypatch.setenv("INSANEPRIME_HOME", str(tmp_path / "insaneprime-home"))
+    monkeypatch.setenv("INSANEPRIME_GAMES", str(tmp_path / "insaneprime-games"))
+    monkeypatch.setenv("JARVIS_BOOKS_HOME", str(tmp_path / "jarvis-home"))
+    monkeypatch.setenv("JARVIS_BOOKS_MIRROR", str(tmp_path / "jarvis-books"))
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])

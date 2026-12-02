@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "insaneprime"
+version = "0.1.0"
+description = "InsanePrime Game Studio: make 3D games with Godot 4.8, Blender, Krita and Material Maker, with Jarvis as a helper."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["PyQt6>=6.6", "requests>=2.31"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "PyYAML>=5.4"]
+
+[project.scripts]
+insaneprime = "insaneprime.app:main"
+
+[tool.setuptools.packages.find]
+include = ["insaneprime*"]
+
+[tool.setuptools.package-data]
+insaneprime = ["template/**/*", "guides/*.md", "apps/guides/*.md", "assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
