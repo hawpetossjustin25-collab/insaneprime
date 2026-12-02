@@ -412,3 +412,14 @@ def test_python_m_insaneprime_is_the_program():
     r = subprocess.run([sys.executable, "-m", "insaneprime", "--help"], capture_output=True, text=True, timeout=60,
                        cwd=Path(__file__).resolve().parents[1], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
     assert r.returncode == 0 and "InsanePrime Game Studio" in r.stdout and "--game" in r.stdout
+
+
+def test_lines_the_game_prints_itself_are_not_errors():
+    log = ("Invalid call count: 0\nplayer is a null instance? no\nmy ERROR: counter 0\n"
+           "SCRIPT ERROR: Invalid call. Nonexistent function 'jump'\n"
+           "ERROR: Failed loading resource: res://x.tscn\nUSER ERROR: from push_error\n")
+    assert playtest.problems_in(log) == [
+        "SCRIPT ERROR: Invalid call. Nonexistent function 'jump'",
+        "ERROR: Failed loading resource: res://x.tscn",
+        "USER ERROR: from push_error",
+    ]

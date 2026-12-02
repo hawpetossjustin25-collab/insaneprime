@@ -28,8 +28,8 @@ SLOWER = 1.5  # average frame time this many times the last report's, and at lea
 SLOWER_MS = 2.0
 STUCK_M = 0.5
 FELL_Y = -10.0
-ERROR_LINE = re.compile(r"SCRIPT ERROR|Parse Error|^ERROR:|\bERROR:|Failed loading resource|Invalid call|"
-                        r"Attempt to call|Nonexistent function|null instance")
+# Godot starts its own error lines with these; anything the game prints itself is left alone.
+ERROR_LINE = re.compile(r"^(?:USER )?(?:SCRIPT )?ERROR:|^Parse Error|^Failed loading resource")
 NOISE = re.compile(r"Couldn't load file '.*\.uid'|no project\.binary|Failed to read the root certificate|"
                    r"ERROR: Condition \"!is_inside_tree\(\)\".*? is true")
 
