@@ -439,11 +439,14 @@ class StudioHub:
                 "var root = packed.instantiate()\n"
                 "var names = []\nfor n in root.find_children(\"*\", \"\", true, false):\n\tnames.append(n.name)\n"
                 "done({\"ok\": true, \"scene\": path, \"root\": root.name, \"nodes\": names})\nroot.free()")
+            # The scene's _ready() only runs inside a running game: a few headless frames of the real main scene.
+            started = ctl._run(["--quit-after", "3"])
         except GodotError as exc:
             log_activity(project.root, "check_game", False, str(exc))
             raise InsanePrimeError(str(exc)) from exc
         result = out.get("result") if isinstance(out.get("result"), dict) else {}
         errors = import_errors + list(out.get("errors") or [])
+        errors += [e for e in ctl._errors(f"{started.stdout}\n{started.stderr}") if e not in errors]
         ok = bool(out.get("ok", True)) and bool(result.get("ok")) and not errors
         log_activity(project.root, "check_game", ok, f"{len(result.get('nodes', []))} nodes in "
                      f"{result.get('scene', '?')}" if ok else str(errors or result.get("error")))
