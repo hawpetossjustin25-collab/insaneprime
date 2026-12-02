@@ -72,8 +72,14 @@ if ($Commit) {
 }
 $old = Join-Path $root 'app.old'
 Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
+$ErrorActionPreference = 'Stop'
 if (Test-Path $app) { Move-Item $app $old }
-Move-Item $new $app
+try {
+    Move-Item $new $app
+} catch {
+    if ((Test-Path $old) -and -not (Test-Path $app)) { Move-Item $old $app }  # the working program goes back
+    throw "the new copy couldn't be put in place: $_"
+}
 Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
 } finally {
     Remove-Item -Force $lock -ErrorAction SilentlyContinue
