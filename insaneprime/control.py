@@ -163,6 +163,7 @@ class ControlServer:
 
 def _handler(server: ControlServer):
     class Handler(BaseHTTPRequestHandler):
+        timeout = 15  # a connection that never finishes its request doesn't keep a thread forever
         def log_message(self, fmt, *args):  # no request lines on the console
             pass
 
