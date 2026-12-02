@@ -321,7 +321,7 @@ def test_closing_a_studio_started_for_jarvis_only_hides_it(qapp, hub, game, tmp_
     try:
         win.close()
         assert not win.isVisible() and not win.studio._closed
-        assert hand_off(name, {"show": True, "game": str(game.root)})
+        assert from_another_launch(qapp, name, {"show": True, "game": str(game.root)})
         wait(qapp, lambda: win.isVisible())
     finally:
         qapp.setQuitOnLastWindowClosed(True)
@@ -343,10 +343,21 @@ def test_a_second_launch_hands_off_to_the_running_window(qapp, hub, game, tmp_pa
     assert not hand_off(name, {"show": True})
     win = MainWindow(hub)
     assert win.listen(name)
-    assert hand_off(name, {"show": True, "game": str(game.root)})
+    assert from_another_launch(qapp, name, {"show": True, "game": str(game.root)})
     wait(qapp, lambda: win.studio.project is not None and win.isVisible())
     assert win.studio.project.root == game.root
     win.close()
+
+
+def from_another_launch(qapp, name: str, message: dict) -> bool:
+    """A second InsanePrime is a second process; the running one keeps its event loop going meanwhile."""
+    import subprocess
+    code = ("import json, sys\nfrom PyQt6.QtCore import QCoreApplication\nfrom insaneprime.app import hand_off\n"
+            "app = QCoreApplication([])\nsys.exit(0 if hand_off(sys.argv[1], json.loads(sys.argv[2])) else 3)\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, name, json.dumps(message)],
+                            cwd=Path(__file__).resolve().parents[1])
+    wait(qapp, lambda: proc.poll() is not None, 60)
+    return proc.returncode == 0
 
 
 def wait(qapp, ok, seconds=20.0):

@@ -7,6 +7,7 @@ import getpass
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -40,6 +41,10 @@ def hand_off(name: str, message: dict) -> bool:
     sock.write(QByteArray(json.dumps(message).encode("utf-8") + b"\n"))
     sock.flush()
     sock.waitForBytesWritten(WAIT_MS)
+    # Windows pipes drop what the running InsanePrime hasn't read yet once this end closes: wait for its "ok".
+    deadline = time.monotonic() + WAIT_MS / 1000
+    while b"ok" not in bytes(sock.peek(64)) and time.monotonic() < deadline:
+        sock.waitForReadyRead(100)
     sock.disconnectFromServer()
     return True
 
@@ -57,6 +62,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.studio)
         self.show_requested.connect(self.bring_up)
         self._server: Optional[QLocalServer] = None
+        self._socks: set[QLocalSocket] = set()
         self.studio.check_jarvis()
 
     def bring_up(self, folder: str = "") -> None:
@@ -80,16 +86,43 @@ class MainWindow(QMainWindow):
     def _accept(self, server: QLocalServer) -> None:
         while server.hasPendingConnections():
             sock = server.nextPendingConnection()
+            if sock is None:
+                break
+            self._socks.add(sock)
             sock.readyRead.connect(lambda s=sock: self._read(s))
+            sock.disconnected.connect(lambda s=sock: self._drop(s))
+            if sock.bytesAvailable():
+                self._read(sock)
 
     def _read(self, sock: QLocalSocket) -> None:
-        while sock.canReadLine():
+        # Qt slots must never raise (PyQt would end the program), and a socket can be gone by its last signal.
+        try:
+            lines = []
+            while sock.canReadLine():
+                lines.append(bytes(sock.readLine()))
+            connected = sock.state() == QLocalSocket.LocalSocketState.ConnectedState
+        except RuntimeError:
+            self._socks.discard(sock)
+            return
+        for line in lines:
             try:
-                msg = json.loads(bytes(sock.readLine()).decode("utf-8"))
+                msg = json.loads(line.decode("utf-8"))
             except ValueError:
                 continue
-            if isinstance(msg, dict) and msg.get("show"):
+            if not isinstance(msg, dict):
+                continue
+            if connected:
+                try:
+                    sock.write(b"ok\n")
+                    sock.flush()
+                except RuntimeError:
+                    pass
+            if msg.get("show"):
                 self.bring_up(str(msg.get("game") or ""))
+
+    def _drop(self, sock: QLocalSocket) -> None:
+        self._read(sock)
+        self._socks.discard(sock)
 
     def closeEvent(self, event) -> None:
         app = QApplication.instance()
