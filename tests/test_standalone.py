@@ -128,6 +128,20 @@ def test_a_call_that_fails_inside_never_stops_the_server(server, monkeypatch, ga
     assert call(server, "games").json()["games"]
 
 
+def test_a_connection_that_never_sends_its_request_is_dropped(server):
+    import socket
+    assert server._server.RequestHandlerClass.timeout == 15
+    server._server.RequestHandlerClass.timeout = 1
+    idle = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    try:
+        idle.sendall(b"POST /v1/call HTTP/1.1\r\n")  # and then nothing more
+        assert call(server, "games").status_code == 200
+        start = time.monotonic()
+        assert idle.recv(1024) == b"" and time.monotonic() - start < 8
+    finally:
+        idle.close()
+
+
 def test_a_taken_port_falls_back_to_a_free_one(hub, tmp_path):
     first = ControlServer(Controller(hub), tmp_path / "a", port=0)
     port = first.start()
@@ -194,6 +208,22 @@ def test_jarvis_writes_a_design_file_as_a_change_to_review(tmp_path, game):
     assert [c["id"] for c in drafts.pending(game)] == [out["draft"]]
 
 
+def test_an_edit_made_while_jarvis_writes_is_never_overwritten(tmp_path, game):
+    fake = FakeJarvis()
+    brief = game.root / "design/brief.md"
+    real_post = fake.post
+
+    def post(url, data, timeout, headers):  # the author saves the brief while Jarvis is still writing
+        if json.loads(data)["operation"] == "generate":
+            brief.write_text("# Brief\nMy own new idea.\n", encoding="utf-8")
+        return real_post(url, data, timeout, headers)
+    link = JarvisLink(link_with(tmp_path, fake).home, post=post, get=fake.get)
+    with pytest.raises(InsanePrimeError, match="changed while Jarvis was writing"):
+        link.write(game, "design/brief.md", "rewrite the brief")
+    assert brief.read_text(encoding="utf-8") == "# Brief\nMy own new idea.\n" and drafts.pending(game) == []
+    assert activity(game.root)[-1]["action"] == "ask_jarvis" and not activity(game.root)[-1]["ok"]
+
+
 def test_jarvis_only_writes_design_documents_and_errors_are_logged(tmp_path, game):
     link = link_with(tmp_path, FakeJarvis())
     for bad in ("game/scripts/player.gd", "design/../game/project.godot", "notes/tasks.json"):
@@ -218,9 +248,21 @@ def test_a_report_explains_what_went_wrong():
     assert any("no player" in i for i in none["issues"])
 
 
+def test_a_run_that_never_loaded_fixes_nothing_and_a_bad_exit_fails():
+    old = {"at": "then", "ok": False, "loaded": True, "errors": ["SCRIPT ERROR: a"], "frame_ms": {"avg": 2.0}}
+    stopped = playtest.build_report(None, "", 1, 2)
+    assert playtest.compare(stopped, old)["fixed_errors"] == []
+    raw = {"loaded": True, "scene": "res://scenes/main.tscn", "frames": 120, "frame_ms": [1, 2], "nodes": 3,
+           "player": True, "player_name": "Player", "start_y": 1.0, "lowest_y": 1.0, "highest_y": 2.0,
+           "moved_m": 5.0, "missing_actions": []}
+    assert playtest.build_report(raw, "", 0, 2)["ok"]
+    crashed = playtest.build_report(raw, "", 134, 2)
+    assert not crashed["ok"] and any("exited with code 134" in i for i in crashed["issues"])
+
+
 def test_comparing_reports_finds_new_and_fixed_errors_and_slowdowns():
     old = {"at": "then", "ok": False, "errors": ["SCRIPT ERROR: a"], "frame_ms": {"avg": 2.0}}
-    new = {"ok": False, "errors": ["SCRIPT ERROR: b"], "frame_ms": {"avg": 9.0}}
+    new = {"ok": False, "loaded": True, "errors": ["SCRIPT ERROR: b"], "frame_ms": {"avg": 9.0}}
     c = playtest.compare(new, old)
     assert c["new_errors"] == ["SCRIPT ERROR: b"] and c["fixed_errors"] == ["SCRIPT ERROR: a"] and c["slower"]
     assert playtest.compare({"ok": True, "errors": [], "frame_ms": {"avg": 2.1}}, old)["summary"].endswith("it passes now")
@@ -267,6 +309,24 @@ def test_the_window_play_tests_asks_jarvis_and_shows_jarvis_status(qapp, hub, ga
         assert studio.act("playtest")
         wait(qapp, lambda: "play-test passed" in studio.view.toPlainText())
     win.close()
+
+
+def test_closing_a_studio_started_for_jarvis_only_hides_it(qapp, hub, game, tmp_path):
+    from insaneprime.app import MainWindow, hand_off
+    name = f"InsanePrime-test-{os.getpid()}-{time.monotonic_ns()}"
+    win = MainWindow(hub, link_with(tmp_path, FakeJarvis(up=False)))
+    assert win.listen(name)
+    win.show()
+    qapp.setQuitOnLastWindowClosed(False)
+    try:
+        win.close()
+        assert not win.isVisible() and not win.studio._closed
+        assert hand_off(name, {"show": True, "game": str(game.root)})
+        wait(qapp, lambda: win.isVisible())
+    finally:
+        qapp.setQuitOnLastWindowClosed(True)
+    win.close()
+    assert win.studio._closed and not hand_off(name, {"show": True})
 
 
 def test_the_window_works_without_jarvis(qapp, hub, game, tmp_path):
@@ -316,8 +376,21 @@ def test_the_installer_only_stops_insaneprime_and_keeps_games_and_settings():
     assert "-like '*-m insaneprime*'" in INSTALLER and "jarvis_books*'" not in INSTALLER
     assert "repos/hawpetossjustin25-collab/insaneprime/" in INSTALLER
     removed = [ln for ln in INSTALLER.splitlines() if "Remove-Item -Recurse" in ln]
-    assert removed and all("$app" in ln or "$tmp" in ln for ln in removed)
+    assert removed and all(any(v in ln for v in ("$new", "$old", "$tmp")) for ln in removed)
     assert 'throw "tests failed' in INSTALLER
+
+
+def test_a_failed_install_leaves_the_working_program_in_place():
+    tested = INSTALLER.index("Push-Location $new")
+    assert INSTALLER.index("-r (Join-Path $new 'requirements-dev.txt')") < tested
+    assert tested < INSTALLER.index('throw "tests failed') < INSTALLER.index("Move-Item $app $old") \
+        < INSTALLER.index("Move-Item $new $app")
+    assert "Remove-Item -Recurse -Force $app" not in INSTALLER
+
+
+def test_the_installer_still_makes_the_icon_when_onedrive_isnt_set():
+    assert "if ($env:OneDrive) { Join-Path $env:OneDrive 'Desktop' } else { '' }" in INSTALLER
+    assert "if (-not $desktop -or -not (Test-Path $desktop))" in INSTALLER
 
 
 def test_python_m_insaneprime_is_the_program():

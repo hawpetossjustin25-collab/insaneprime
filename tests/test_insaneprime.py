@@ -529,6 +529,22 @@ def test_a_broken_model_fails_the_check_with_real_godot(tmp_path):
 
 
 @needs_godot
+def test_a_main_scene_that_fails_when_it_starts_fails_the_check_with_real_godot(tmp_path):
+    h = StudioHub(tmp_path / "jarvis", default_parent=tmp_path / "games")
+    p = h.create("Bad Start")
+    assert h.check_game(p)["ok"]
+    script = p.game_dir / "scripts" / "boom.gd"
+    script.write_text("extends Node\nfunc _ready():\n\tvar nothing = null\n\tnothing.explode()\n", encoding="utf-8")
+    scene = p.game_dir / "scenes" / "main.tscn"
+    text = scene.read_text(encoding="utf-8")
+    head, rest = text.split("\n", 1)
+    scene.write_text(head + '\n[ext_resource type="Script" path="res://scripts/boom.gd" id="boom_1"]\n' + rest
+                     + '\n[node name="Boom" type="Node" parent="."]\nscript = ExtResource("boom_1")\n', encoding="utf-8")
+    r = h.check_game(p)
+    assert r["ok"] is False and any("explode" in e or "SCRIPT ERROR" in e for e in r["errors"]), r
+
+
+@needs_godot
 def test_the_starter_player_comes_back_after_falling_off(tmp_path):
     from insaneprime.apps.godot import GodotControl
     h = StudioHub(tmp_path / "jarvis", default_parent=tmp_path / "games")
