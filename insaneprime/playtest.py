@@ -174,6 +174,8 @@ def build_report(raw: Optional[dict], output: str, exit_code: int, seconds: int)
         issues.append("Godot stopped before the play-test finished" + (f" (exit code {exit_code})" if exit_code else ""))
     elif not raw.get("loaded"):
         issues.append(raw.get("error") or "the main scene didn't load")
+    elif exit_code:
+        issues.append(f"Godot exited with code {exit_code} after the play-test")
     frames = _stats(raw.get("frame_ms") or [])
     player = bool(raw.get("player"))
     moved = round(float(raw.get("moved_m") or 0.0), 3)
@@ -203,7 +205,8 @@ def compare(report: dict, previous: Optional[dict]) -> dict:
         return {"first": True, "new_errors": report["errors"], "fixed_errors": [], "slower": False,
                 "summary": "first play-test of this game"}
     before, now = set(previous.get("errors") or []), set(report["errors"])
-    new, fixed = sorted(now - before), sorted(before - now)
+    new = sorted(now - before)
+    fixed = sorted(before - now) if report.get("loaded") else []  # a run that never got going fixed nothing
     a, b = (previous.get("frame_ms") or {}).get("avg"), report["frame_ms"]["avg"]
     slower = bool(a and b and b > a * SLOWER and b - a >= SLOWER_MS)
     was_ok = bool(previous.get("ok"))
@@ -292,6 +295,8 @@ def play(project: GameProject, godot: str, seconds: int = 10, timeout: Optional[
                      if "Error importing" in e or "Failed to import" in e]
     report = build_report(raw, "\n".join(ln for ln in output.splitlines() if not ln.startswith(MARK)), done.returncode,
                           seconds)
+    if imported.returncode and not import_errors:
+        import_errors = [f"Godot's import exited with code {imported.returncode}"]
     if import_errors:
         report["errors"] = import_errors + [e for e in report["errors"] if e not in import_errors]
         report["issues"] += [f"import: {e}" for e in import_errors]
