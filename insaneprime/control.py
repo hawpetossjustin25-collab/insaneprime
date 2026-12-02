@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import secrets
+import socket
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -122,6 +124,16 @@ class Controller:
         return out if isinstance(out, dict) else {"ok": True, "result": out}
 
 
+class _Server(ThreadingHTTPServer):
+    """On Windows SO_REUSEADDR lets a second program bind the same port and take calls: ask for the port alone."""
+    allow_reuse_address = not sys.platform.startswith("win")
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class ControlServer:
     def __init__(self, controller: Controller, home: Optional[Path] = None, port: int = PORT):
         self.controller = controller
@@ -139,9 +151,9 @@ class ControlServer:
     def start(self) -> int:
         handler = _handler(self)
         try:
-            self._server = ThreadingHTTPServer(("127.0.0.1", self.requested_port), handler)
+            self._server = _Server(("127.0.0.1", self.requested_port), handler)
         except OSError:  # the usual port is taken: any free one, and control.json says which
-            self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            self._server = _Server(("127.0.0.1", 0), handler)
         self._server.daemon_threads = True
         self.port = self._server.server_address[1]
         private_file(self.file, json.dumps({"port": self.port, "token": self.token, "pid": os.getpid()}))
