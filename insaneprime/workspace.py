@@ -446,7 +446,10 @@ class StudioHub:
             raise InsanePrimeError(str(exc)) from exc
         result = out.get("result") if isinstance(out.get("result"), dict) else {}
         errors = import_errors + list(out.get("errors") or [])
-        errors += [e for e in ctl._errors(f"{started.stdout}\n{started.stderr}") if e not in errors]
+        from insaneprime.playtest import problems_in
+        errors += [e for e in problems_in(f"{started.stdout}\n{started.stderr}") if e not in errors]
+        if started.returncode:
+            errors.append(f"Godot exited with code {started.returncode} while starting the game")
         ok = bool(out.get("ok", True)) and bool(result.get("ok")) and not errors
         log_activity(project.root, "check_game", ok, f"{len(result.get('nodes', []))} nodes in "
                      f"{result.get('scene', '?')}" if ok else str(errors or result.get("error")))
