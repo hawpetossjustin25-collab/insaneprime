@@ -112,7 +112,8 @@ class JarvisLink:
         if not (goal or "").strip():
             raise InsanePrimeError("say what Jarvis should write")
         target = safe_path(project.root, rel)
-        existing = target.read_text(encoding="utf-8", errors="replace")[:MAX_EXISTING] if target.is_file() else ""
+        before = target.read_bytes() if target.is_file() else None
+        existing = before.decode("utf-8", errors="replace")[:MAX_EXISTING] if before is not None else ""
         brief = safe_path(project.root, "design/brief.md")
         context = brief.read_text(encoding="utf-8", errors="replace")[:4000] if brief.is_file() and rel != "design/brief.md" else ""
         prompt = (f"Game: {project.name}\nFile: {rel}\nWhat the author wants: {goal.strip()}\n\n"
@@ -123,6 +124,10 @@ class JarvisLink:
         except InsanePrimeError as exc:
             log_activity(project.root, "ask_jarvis", False, f"{rel}: {exc}")
             raise
+        now = target.read_bytes() if target.is_file() else None
+        if now != before:  # Jarvis wrote from the old text; reviewing it would undo the author's edit
+            log_activity(project.root, "ask_jarvis", False, f"{rel} changed while Jarvis was writing")
+            raise InsanePrimeError(f"{rel} changed while Jarvis was writing, so his version is out of date. Ask again.")
         text = _unfence(answer["text"])
         change = drafts.propose(project, rel, text + ("\n" if not text.endswith("\n") else ""),
                                 f"Jarvis ({answer.get('model') or 'brain'}): {goal.strip()[:200]}")
