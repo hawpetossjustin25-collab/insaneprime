@@ -92,10 +92,19 @@ class MainWindow(QMainWindow):
                 self.bring_up(str(msg.get("game") or ""))
 
     def closeEvent(self, event) -> None:
+        app = QApplication.instance()
+        if app is not None and not app.quitOnLastWindowClosed():  # started for Jarvis: keep running, just hide
+            event.ignore()
+            self.hide()
+            return
+        self.shutdown()
+        super().closeEvent(event)
+
+    def shutdown(self) -> None:
         self.studio.shutdown()
         if self._server is not None:
             self._server.close()
-        super().closeEvent(event)
+            self._server = None
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -129,6 +138,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.background:
         win.show()
     app.setQuitOnLastWindowClosed(not args.background)
+    app.aboutToQuit.connect(win.shutdown)
     try:
         return app.exec()
     finally:
