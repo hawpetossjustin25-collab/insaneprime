@@ -39,23 +39,25 @@ if ($Source) {
     Expand-Archive -Force $zip $tmp
     Remove-Item -Force $zip
 }
-Remove-Item -Recurse -Force $app -ErrorAction SilentlyContinue
-Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $app
+# The new copy is installed and tested in app.new; the working app is only replaced once that passed.
+$new = Join-Path $root 'app.new'
+Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
+Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $new
 Remove-Item -Recurse -Force $tmp
 
 $tests = @{ ran = $false }
 $ErrorActionPreference = 'Continue'
-& $py -m pip install --user --quiet --disable-pip-version-check -r (Join-Path $app 'requirements-dev.txt') 2>&1 |
+& $py -m pip install --user --quiet --disable-pip-version-check -r (Join-Path $new 'requirements-dev.txt') 2>&1 |
     Select-Object -Last 3
 & $py -c "import PyQt6.QtWidgets, PyQt6.QtNetwork, requests"
 if ($LASTEXITCODE -ne 0) { throw 'dependency install failed' }
 if ($Commit) {
     @{ commit = "$Commit".Trim().ToLower(); channel = $Channel; tests = @{ ran = $false; summary = 'tests running' }
        installed_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } |
-        ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $app 'version.json')
+        ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $new 'version.json')
 }
 if (-not $SkipTests) {
-    Push-Location $app
+    Push-Location $new
     $summary = & $py -m pytest -q -p no:cacheprovider 2>&1 | Select-Object -Last 3
     $testExit = $LASTEXITCODE
     $summary
@@ -66,15 +68,20 @@ if (-not $SkipTests) {
 if ($Commit) {
     @{ commit = "$Commit".Trim().ToLower(); channel = $Channel; tests = $tests
        installed_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } |
-        ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $app 'version.json')
+        ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $new 'version.json')
 }
+$old = Join-Path $root 'app.old'
+Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
+if (Test-Path $app) { Move-Item $app $old }
+Move-Item $new $app
+Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
 } finally {
     Remove-Item -Force $lock -ErrorAction SilentlyContinue
 }
 
 # Justin's icons go on the OneDrive desktop; the plain desktop only when OneDrive isn't there.
-$desktop = Join-Path $env:OneDrive 'Desktop'
-if (-not $env:OneDrive -or -not (Test-Path $desktop)) { $desktop = [Environment]::GetFolderPath('Desktop') }
+$desktop = if ($env:OneDrive) { Join-Path $env:OneDrive 'Desktop' } else { '' }
+if (-not $desktop -or -not (Test-Path $desktop)) { $desktop = [Environment]::GetFolderPath('Desktop') }
 $lnk = Join-Path $desktop 'InsanePrime Game Studio.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $s = $shell.CreateShortcut($lnk)
