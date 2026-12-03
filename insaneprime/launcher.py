@@ -92,6 +92,9 @@ def prepare(root: Path, check: Callable[[Path], int] = self_check) -> str:
     app, nxt, old = root / "app", root / "app.next", root / "app.old"
     if (root / "installing.lock").exists():
         return "installer running"
+    if not app.exists() and old.is_dir():  # stopped between the two renames: the working copy is app.old
+        os.replace(old, app)
+        note(root, "put the previous version back after an interrupted update")
     if state.get("state") == "staged" and nxt.is_dir():
         shutil.rmtree(old, ignore_errors=True)
         try:
