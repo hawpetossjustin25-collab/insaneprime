@@ -23,7 +23,9 @@ ENV = ("INSANEPRIME_HORDE3D", "JARVIS_HORDE3D")
 EXE = ".exe" if sys.platform == "win32" else ""
 SIZE_TOL = 0.01  # 1% of the model's largest side
 MAX_GLB = 256 * 1024 * 1024
-SUPPORTED_EXTENSIONS = ("KHR_materials_emissive_strength", "KHR_mesh_quantization", "KHR_texture_transform")
+SUPPORTED_EXTENSIONS = ("KHR_mesh_quantization",)
+# Required extensions that only change how surfaces look: the geometry is still checked, the look is reported unchecked.
+LOOK_EXTENSIONS = ("KHR_materials_", "KHR_texture_", "EXT_texture_")
 TRIANGLE_MODES = (4, 5, 6)  # triangles, strips, fans
 MAX_ELEMENTS = 4_000_000  # per accessor; elements never overlap, so the file size bounds them too
 COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
@@ -148,7 +150,9 @@ def read_glb(path: str | Path) -> list[Mesh]:
         at += 8 + size
     if not isinstance(gltf, dict):
         raise Horde3DError(f"{p.name} has no glTF description")
-    unsupported = [e for e in gltf.get("extensionsRequired", []) if e not in SUPPORTED_EXTENSIONS]
+    required = [str(e) for e in gltf.get("extensionsRequired", [])]
+    looks = [e for e in required if e.startswith(LOOK_EXTENSIONS)]
+    unsupported = [e for e in required if e not in SUPPORTED_EXTENSIONS and e not in looks]
     if unsupported:  # e.g. Draco or meshopt compression: the raw accessors don't hold the real vertices
         raise Horde3DError(f"{p.name} needs {', '.join(map(str, unsupported))}, which this check can't read "
                            "(export it from Blender without mesh compression)")
@@ -186,6 +190,8 @@ def read_glb(path: str | Path) -> list[Mesh]:
         raise Horde3DError(f"the model's node tree is broken ({e})") from None
     if not meshes:
         raise Horde3DError(f"{p.name} has no triangle meshes")
+    for m in meshes:
+        m.unchecked += [e for e in looks if e not in m.unchecked]
     return meshes
 
 
@@ -226,9 +232,15 @@ def _mesh(gltf: dict, binary: bytes, index: int, world: list, name: str, skin: O
         pos = _accessor(gltf, binary, a["POSITION"])
         m = Mesh(name=f"{name}_{k}" if k else name)
         if skin and "JOINTS_0" in a and "WEIGHTS_0" in a:
-            js, ws = _accessor(gltf, binary, a["JOINTS_0"]), _accessor(gltf, binary, a["WEIGHTS_0"])
-            if len(js) < len(pos) or len(ws) < len(pos):
-                raise Horde3DError(f"mesh {m.name} has fewer joints or weights than vertices")
+            js, ws = [()] * len(pos), [()] * len(pos)
+            n = 0
+            while f"JOINTS_{n}" in a and f"WEIGHTS_{n}" in a:  # more than 4 influences come in sets of 4
+                jn, wn = _accessor(gltf, binary, a[f"JOINTS_{n}"]), _accessor(gltf, binary, a[f"WEIGHTS_{n}"])
+                if len(jn) < len(pos) or len(wn) < len(pos):
+                    raise Horde3DError(f"mesh {m.name} has fewer joints or weights than vertices")
+                js = [x + y for x, y in zip(js, jn)]
+                ws = [x + y for x, y in zip(ws, wn)]
+                n += 1
             mats = [_blend(skin, j, w) or world for j, w in zip(js, ws)]
         else:
             mats = [world] * len(pos)
@@ -247,8 +259,10 @@ def _mesh(gltf: dict, binary: bytes, index: int, world: list, name: str, skin: O
         idx = _triangle_list(idx, mode)
         if len(idx) % 3 or any(i >= len(pos) for i in idx):
             raise Horde3DError(f"mesh {m.name} has broken triangles")
-        if _det3(mats[0] if mats else world) < 0:  # a mirroring transform turns the triangles inside out
-            idx = [i for t in range(0, len(idx), 3) for i in (idx[t], idx[t + 2], idx[t + 1])]
+        mirrored = [_det3(t) < 0 for t in mats]  # a mirroring transform turns a triangle inside out
+        idx = [i for t in range(0, len(idx), 3)
+               for i in ((idx[t], idx[t + 2], idx[t + 1]) if sum(mirrored[j] for j in idx[t:t + 3]) >= 2
+                         else idx[t:t + 3])]
         m.indices = idx
         if not m.normals:
             _flat_normals(m)
