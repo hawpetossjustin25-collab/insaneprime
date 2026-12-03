@@ -575,3 +575,16 @@ def test_only_the_footer_can_close_an_issue(repo, tmp_path):
     msg = sh(repo, "log", "-1", "--format=%B")
     assert not re.search(r"(?i)\b(fix(es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+\S*#\d", msg)
     assert "Fixes issue 7" in msg and "Part of #7" in msg
+
+
+def test_a_removed_goal_and_a_green_repair_arent_carried_on_and_goals_come_before_ideas(repo, tmp_path):
+    eng = make(repo, FakeLLM(), tmp_path)
+    docs = repo / "docs" / "rsi"
+    docs.mkdir(parents=True)
+    for cid in ("goal:0000000000", "tests:1111111111", "idea:2222222222"):
+        doc = {**TWO_STAGES, "id": cid, "goal": cid, "done": 1,
+               "stages": [{**st, "files": st["files"]} for st in TWO_STAGES["stages"]]}
+        (repo / eng.doc_path(cid)).write_text(eng.render_doc(doc))
+    ids = [c.id for c in eng.candidates((0, ""))]
+    assert "goal:0000000000" not in ids and "tests:1111111111" not in ids
+    assert ids[-1] == "idea:2222222222" and ids[0].startswith("goal:")

@@ -222,12 +222,10 @@ class Engine:
             for i in self.scout.owner_issues(self.repo):
                 out.append(Candidate(f"issue:{i['number']}", "issue", f"Owner's request #{i['number']}: {i['title']}",
                                      context=i["body"], issue=i["number"]))
+        for g in self.cfg.goals:
+            out.append(Candidate("goal:" + hashlib.sha1(g.encode()).hexdigest()[:10], "goal", g))
         have = {c.id for c in out}
         out += [c for c in self.unfinished_plans() if c.id not in have]
-        for g in self.cfg.goals:
-            cid = "goal:" + hashlib.sha1(g.encode()).hexdigest()[:10]
-            if cid not in {c.id for c in out}:
-                out.append(Candidate(cid, "goal", g))
         return [c for c in out if not self._cooling(c.id) and not (c.kind == "goal" and self._on_main(c.id))]
 
     def scout_candidate(self) -> Optional[Candidate]:
@@ -410,7 +408,9 @@ class Engine:
                     f"{DOC_DIR}/{f.name}" or not 0 < doc.get("done", 0) < len(doc.get("stages") or []):
                 continue
             kind = doc["id"].split(":", 1)[0]
-            if kind in ("scout", "idea", "goal", "tests"):  # an issue's plan goes on while the issue is open
+            # An issue's or goal's plan goes on while it's still asked for (open, in .rsi.json); a test repair isn't
+            # carried on once the suite is green.
+            if kind in ("scout", "idea"):
                 out.append(Candidate(doc["id"], kind, str(doc.get("goal", "")), context="Carry on with the deep doc's "
                                      "next stage. (Code may not be copied from another project in this round.)"))
         return out
