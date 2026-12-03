@@ -1,0 +1,19 @@
+{
+  "product": "InsanePrime Game Studio",
+  "description": "A Windows desktop game studio (Python 3.12, PyQt6) that makes and runs Godot 4.8 games, sends their art through Blender, Krita and Material Maker, play-tests them, checks models with Horde3D, and lets Jarvis help through a local control API with a yes for every change.",
+  "test_command": ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+  "test_globs": ["tests/*", "tests/**"],
+  "protected": ["insaneprime/updates.py", "insaneprime/updater.py", "insaneprime/control.py", "insaneprime/safety.py",
+                "insaneprime/paths.py", "insaneprime/drafts.py", "scripts/*", "AGENTS.md", "pyproject.toml",
+                "requirements*.txt", "horde3d/**", "tests/test_rsi.py", "tests/test_updater.py",
+                "tests/test_standalone.py"],
+  "goals": [
+    "Make every new game look polished out of the box: the Godot starter level gets a real sky (ProceduralSkyMaterial), a sun with soft shadows, ambient light from the sky, glow, filmic tonemapping and color adjustment in a WorldEnvironment, with a test that loads the template scene and checks each setting.",
+    "Add a materials step to the art pipeline: Material Maker exports (albedo, normal, roughness, metallic, AO maps) become Godot StandardMaterial3D .tres files wired to those maps, with tests for the generated material files."
+  ],
+  "scout_queries": ["godot game maker", "game creation studio godot", "game asset pipeline blender godot",
+                    "ai game development tool", "godot editor plugin"],
+  "max_calls": 16,
+  "max_attempts": 6,
+  "fresh_every": 3
+}
