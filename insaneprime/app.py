@@ -185,7 +185,7 @@ class AutoUpdates(QObject):
         return launcher.confirm(self.root, self.app_dir)
 
     def round(self) -> bool:
-        if not self._busy.acquire(blocking=False):
+        if not self.hub.settings()["auto_update"] or not self._busy.acquire(blocking=False):
             return False
 
         def work():

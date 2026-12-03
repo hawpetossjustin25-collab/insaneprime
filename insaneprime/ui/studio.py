@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
                              QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
                              QSplitter, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -221,6 +221,10 @@ class InsanePrimeTab(QWidget):
         row.addWidget(self.release_btn)
         row.addStretch(1)
         lay.addLayout(row)
+        self.auto_update_box = QCheckBox("Install new versions by themselves (tested on this computer first)")
+        self.auto_update_box.setChecked(self.hub.settings()["auto_update"])
+        self.auto_update_box.toggled.connect(self.hub.set_auto_update)
+        lay.addWidget(self.auto_update_box)
         lay.addStretch(1)
         self._release_page: Optional[str] = None
         last = updates.last_check(self.hub.home)
