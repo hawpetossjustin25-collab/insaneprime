@@ -1,0 +1,78 @@
+"""scripts/install_godot.py: the pinned Godot that CI and the RSI run the real Godot tests with."""
+import hashlib
+import io
+import zipfile
+
+import pytest
+
+from scripts import install_godot as ig
+
+
+def _zip(members: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_every_pinned_build_is_a_full_sha512():
+    for archive, member, sha in ig.BUILDS.values():
+        assert archive.startswith(f"Godot_v{ig.VERSION}_") and member.startswith(f"Godot_v{ig.VERSION}_")
+        assert len(sha) == 128 and int(sha, 16) >= 0
+
+
+def test_windows_ci_uses_the_console_build_so_godot_output_reaches_the_tests():
+    assert ig.build_for("win32")[1].endswith("_win64_console.exe")
+    assert ig.build_for("linux")[1].endswith("_linux.x86_64")
+    with pytest.raises(SystemExit):
+        ig.build_for("darwin")
+
+
+def test_a_download_with_the_wrong_hash_writes_nothing(tmp_path):
+    data = _zip({"godot": b"real"})
+    with pytest.raises(ig.ChecksumError):
+        ig.unpack(data, "0" * 128, "godot", tmp_path / "g")
+    assert not (tmp_path / "g").exists()
+
+
+def test_a_checked_download_unpacks_only_the_program(tmp_path):
+    data = _zip({"sub/godot.exe": b"engine", "other.txt": b"x"})
+    exe = ig.unpack(data, hashlib.sha512(data).hexdigest(), "sub/godot.exe", tmp_path / "g")
+    assert exe == tmp_path / "g" / "godot.exe" and exe.read_bytes() == b"engine"
+    assert [p.name for p in (tmp_path / "g").iterdir()] == ["godot.exe"]
+
+
+def test_a_missing_program_in_the_archive_is_an_error(tmp_path):
+    data = _zip({"readme.txt": b"x"})
+    with pytest.raises(ig.ChecksumError, match="isn't in"):
+        ig.unpack(data, hashlib.sha512(data).hexdigest(), "godot.exe", tmp_path / "g")
+
+
+def test_install_downloads_once_and_main_tells_github_where_godot_is(tmp_path, monkeypatch):
+    archive, member, _ = ig.build_for()
+    data = _zip({member: b"engine"})
+    monkeypatch.setitem(ig.BUILDS, "win32" if ig.sys.platform.startswith("win") else "linux",
+                        (archive, member, hashlib.sha512(data).hexdigest()))
+    urls = []
+    monkeypatch.setattr(ig.urllib.request, "urlopen",
+                        lambda url, timeout: urls.append(url) or io.BytesIO(data))
+    env = tmp_path / "github.env"
+    assert ig.main(["--dest", str(tmp_path / "g"), "--github-env", str(env)]) == 0
+    assert ig.main(["--dest", str(tmp_path / "g")]) == 0
+    assert urls == [ig.BASE + archive]
+    assert env.read_text(encoding="utf-8").strip() == f"INSANEPRIME_GODOT={tmp_path / 'g' / member}"
+
+
+def test_ci_refuses_to_run_without_godot_instead_of_skipping_its_tests(monkeypatch):
+    from insaneprime.apps import locate
+    from tests import conftest
+    monkeypatch.setattr(locate, "find_app", lambda app: None)
+    monkeypatch.setenv("INSANEPRIME_REQUIRE_GODOT", "1")
+    with pytest.raises(pytest.UsageError, match="Godot"):
+        conftest.pytest_configure(None)
+    monkeypatch.setattr(locate, "find_app", lambda app: "/opt/godot")
+    conftest.pytest_configure(None)
+    monkeypatch.delenv("INSANEPRIME_REQUIRE_GODOT")
+    monkeypatch.setattr(locate, "find_app", lambda app: None)
+    conftest.pytest_configure(None)

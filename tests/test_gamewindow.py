@@ -30,10 +30,7 @@ def test_gamerun_cli_args(tmp_path):
     args = captured_args[0]
     assert "godot.exe" in args
     assert "--windowed" in args
-    assert "--viewport-width" in args
-    assert "1024" in args
-    assert "--viewport-height" in args
-    assert "768" in args
+    assert args[args.index("--resolution") + 1] == "1024x768"  # Godot 4's own size option
     assert "--rendering-method" in args
     assert "gl_compatibility" in args
     assert "--insaneprime-port" in args

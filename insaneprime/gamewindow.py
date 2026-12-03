@@ -43,12 +43,7 @@ class GameRun:
         if headless:
             args.append("--headless")
         elif windowed:
-            # As per instruction: Godot 4 uses --viewport-width and --viewport-height
-            args.extend([
-                "--windowed",
-                "--viewport-width", str(resolution[0]),
-                "--viewport-height", str(resolution[1])
-            ])
+            args.extend(["--windowed", "--resolution", f"{int(resolution[0])}x{int(resolution[1])}"])
         
         args.extend([
             "--",
