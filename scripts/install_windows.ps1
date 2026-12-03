@@ -98,7 +98,7 @@ $shell = New-Object -ComObject WScript.Shell
 $s = $shell.CreateShortcut($lnk)
 $s.TargetPath = $pyw
 $s.Arguments = '"' + (Join-Path $root 'launcher.pyw') + '"'
-$s.WorkingDirectory = $app
+$s.WorkingDirectory = $root  # not app: Windows won't rename a folder that is a working directory
 $s.IconLocation = (Join-Path $app 'insaneprime\assets\insaneprime.ico') + ',0'
 $s.Description = 'InsanePrime Game Studio'
 $s.Save()
