@@ -15,7 +15,8 @@ from pathlib import Path
 
 VERSION = "4.8-beta5"
 BASE = f"https://github.com/godotengine/godot-builds/releases/download/{VERSION}/"
-# From the release's SHA512-SUMS.txt.
+# Archive, the program to run, and its SHA-512 from the release's SHA512-SUMS.txt. On Windows the console program
+# is a small wrapper that starts the real Godot_v..._win64.exe beside it, so the whole archive is unpacked.
 BUILDS = {
     "win32": (f"Godot_v{VERSION}_win64.exe.zip", f"Godot_v{VERSION}_win64_console.exe",
               "d80185a94140a494498ace26cb57b74452a3271e277773bf0fb511ade376df6b"
@@ -38,7 +39,8 @@ def build_for(platform: str = sys.platform) -> tuple[str, str, str]:
 
 
 def unpack(data: bytes, sha512: str, member: str, dest: Path) -> Path:
-    """Checks the archive against its pinned hash before anything is written, then extracts the one program."""
+    """Checks the archive against its pinned hash before anything is written, then extracts its programs
+    (flat, into dest) and returns the one to run."""
     got = hashlib.sha512(data).hexdigest()
     if got != sha512:
         raise ChecksumError(f"Godot download has SHA-512 {got}, expected {sha512}")
@@ -46,10 +48,13 @@ def unpack(data: bytes, sha512: str, member: str, dest: Path) -> Path:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         if member not in z.namelist():
             raise ChecksumError(f"{member} isn't in the Godot archive")
-        out = dest / Path(member).name
-        out.write_bytes(z.read(member))
-    out.chmod(0o755)
-    return out
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            f = dest / Path(info.filename).name  # flat: no path in the archive can point outside dest
+            f.write_bytes(z.read(info))
+            f.chmod(0o755)
+    return dest / Path(member).name
 
 
 def install(dest: Path, fetch=None) -> Path:

@@ -36,11 +36,14 @@ def test_a_download_with_the_wrong_hash_writes_nothing(tmp_path):
     assert not (tmp_path / "g").exists()
 
 
-def test_a_checked_download_unpacks_only_the_program(tmp_path):
-    data = _zip({"sub/godot.exe": b"engine", "other.txt": b"x"})
-    exe = ig.unpack(data, hashlib.sha512(data).hexdigest(), "sub/godot.exe", tmp_path / "g")
-    assert exe == tmp_path / "g" / "godot.exe" and exe.read_bytes() == b"engine"
-    assert [p.name for p in (tmp_path / "g").iterdir()] == ["godot.exe"]
+def test_a_checked_download_unpacks_the_console_wrapper_beside_the_real_godot(tmp_path):
+    # The Windows console program only starts the Godot_v..._win64.exe next to it; alone it exits with -1.
+    data = _zip({"Godot_win64_console.exe": b"wrapper", "Godot_win64.exe": b"engine", "../../evil.exe": b"x"})
+    exe = ig.unpack(data, hashlib.sha512(data).hexdigest(), "Godot_win64_console.exe", tmp_path / "g")
+    assert exe == tmp_path / "g" / "Godot_win64_console.exe" and exe.read_bytes() == b"wrapper"
+    assert sorted(p.name for p in (tmp_path / "g").iterdir()) == ["Godot_win64.exe", "Godot_win64_console.exe",
+                                                                  "evil.exe"]
+    assert not (tmp_path / "evil.exe").exists()
 
 
 def test_a_missing_program_in_the_archive_is_an_error(tmp_path):
