@@ -61,7 +61,8 @@ def test_install_downloads_once_and_main_tells_github_where_godot_is(tmp_path, m
     assert ig.main(["--dest", str(tmp_path / "g"), "--github-env", str(env)]) == 0
     assert ig.main(["--dest", str(tmp_path / "g")]) == 0
     assert urls == [ig.BASE + archive]
-    assert env.read_text(encoding="utf-8").strip() == f"INSANEPRIME_GODOT={tmp_path / 'g' / member}"
+    # Byte for byte: a stray "\r" (Windows text mode) would make GitHub's value a path that doesn't exist.
+    assert env.read_bytes() == f"INSANEPRIME_GODOT={tmp_path / 'g' / member}\n".encode("utf-8")
 
 
 def test_ci_refuses_to_run_without_godot_instead_of_skipping_its_tests(monkeypatch):

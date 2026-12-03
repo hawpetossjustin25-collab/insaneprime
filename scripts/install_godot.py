@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
-import os
 import sys
 import urllib.request
 import zipfile
@@ -70,8 +69,9 @@ def main(argv=None) -> int:
     exe = install(a.dest)
     print(f"Godot {VERSION}: {exe}")
     if a.github_env:
-        with open(a.github_env, "a", encoding="utf-8") as f:
-            f.write(f"INSANEPRIME_GODOT={exe}{os.linesep}")
+        # newline="\n": text mode on Windows would turn os.linesep into "\r\r\n" and leave a "\r" in the path.
+        with open(a.github_env, "a", encoding="utf-8", newline="\n") as f:
+            f.write(f"INSANEPRIME_GODOT={exe}\n")
     return 0
 
 
