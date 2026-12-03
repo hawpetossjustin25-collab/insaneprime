@@ -31,3 +31,22 @@ scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/packa
 - Jarvis never saves a file directly: its text becomes a reviewed change. Catastrophic code stays refused
   (`safety.blocked`). External apps start with argument lists, never a shell.
 - Only report what you saw in test output or logs.
+
+## RSI on GitHub and automatic updates
+
+- **RSI** (`rsi/`, settings `.rsi.json`, workflow `.github/workflows/insaneprime-rsi.yml`, every 4 hours and on
+  demand): picks one improvement (a failing suite first, then the owner's open issues labelled `rsi`, then the
+  goals in `.rsi.json`, then every other run a project found on GitHub by `scout_queries`, else Gemini's own idea),
+  builds it in a clean git worktree, runs the full suite and feeds failures back (fresh copy every `fresh_every`
+  tries, `max_attempts` in all), then gates (protected files, no tests removed, a new test required, size, secrets)
+  and a second Gemini review. The `improve` job has only read access; the commit goes as a git bundle to `verify` (full suite, no secrets) and then `ship` (git only, never runs the commit's code) pushes it if main hasn't moved and starts the update workflow. A goal counts as done only when its commit is in main's history. Code may be
+  copied only from PERMISSIVE licences, with the licence in `third_party/` and a line in `THIRD_PARTY_NOTICES.md`;
+  other projects give ideas only. Tests run with no keys or tokens in their environment. Needs the
+  `GEMINI_API_KEY` repository secret. History: `.rsi/history.jsonl`; reports are run artifacts. Tests: tests/test_rsi.py.
+- **Automatic updates** (`insaneprime/updater.py`, `insaneprime/launcher.py`): an installed copy (app folder with
+  version.json and `launcher.pyw` beside it) checks 2 minutes after start and every 4 hours (setting `auto_update`,
+  default on, the checkbox in the Updates tab), downloads the preview package, checks its SHA-256, unpacks it to `app.next.tmp`, installs changed
+  requirements, runs the full suite there and stages it as `app.next`. The desktop icon runs `launcher.pyw`, which
+  swaps it in at the next start, runs `--self-check`, and rolls back to `app.old` if that fails or the new copy
+  doesn't confirm a good start (60 s) twice. Failed commits are never retried. State: `update-state.json`, log:
+  `launcher.log`. Tests: tests/test_updater.py.

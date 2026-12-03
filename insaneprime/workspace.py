@@ -245,7 +245,15 @@ class StudioHub:
             data = {}
         return {"schemaVersion": SCHEMA, "recent": [r for r in data.get("recent", []) if isinstance(r, str)],
                 "tools": {a: p for a, p in (data.get("tools") or {}).items() if a in APPS and isinstance(p, str)},
-                "projectsFolder": data.get("projectsFolder") if isinstance(data.get("projectsFolder"), str) else None}
+                "projectsFolder": data.get("projectsFolder") if isinstance(data.get("projectsFolder"), str) else None,
+                "auto_update": data.get("auto_update") is not False}
+
+    def set_auto_update(self, on: bool) -> dict:
+        with self._lock:
+            data = self.settings()
+            data["auto_update"] = bool(on)
+            self._save(data)
+        return {"ok": True, "auto_update": bool(on)}
 
     def _save(self, data: dict) -> None:
         self.home.mkdir(parents=True, exist_ok=True)

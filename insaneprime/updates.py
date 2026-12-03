@@ -1,7 +1,7 @@
 """Check for InsanePrime preview updates (CI/CD guide section 5). The four-hourly GitHub workflow publishes each new
 commit of Jarvis as an immutable prerelease tagged insaneprime-<12-character commit> with the package, SHA256SUMS.txt
 and update-manifest.json. This finds the newest one, checks its manifest and checksum file, and compares its commit
-with the one installed. It never downloads or installs the package: the author opens the release page."""
+with the one installed. Downloading, testing and installing it is updater.py's job."""
 from __future__ import annotations
 
 import json
@@ -145,7 +145,8 @@ def check(cache_dir: Path, installed: Optional[str], get: Fetch = fetch, repo: s
             out = {**base, "ok": True, "latest": {"version": m.get("version"), "commit": m["commit"],
                                                  "tag": release["tag_name"], "built": m.get("builtAtUtc"),
                                                  "package": m["package"], "sha256": m["sha256"],
-                                                 "runtime": m.get("runtime"), "page": page},
+                                                 "runtime": m.get("runtime"), "page": page,
+                                                 "package_url": assets.get(m["package"])},
                    "relation": relation, "for_this_computer": for_here,
                    "update_available": bool(for_here and relation in ("ahead", "diverged"))}
             if relation is None and installed:

@@ -377,7 +377,7 @@ INSTALLER = (Path(__file__).resolve().parents[1] / "scripts" / "install_windows.
 def test_the_installer_puts_the_icon_on_the_onedrive_desktop():
     assert "Join-Path $env:OneDrive 'Desktop'" in INSTALLER
     assert INSTALLER.index("$env:OneDrive 'Desktop'") < INSTALLER.index("GetFolderPath('Desktop')")
-    assert "'InsanePrime Game Studio.lnk'" in INSTALLER and "$s.Arguments = '-m insaneprime'" in INSTALLER
+    assert "'InsanePrime Game Studio.lnk'" in INSTALLER and "(Join-Path $root 'launcher.pyw')" in INSTALLER
     assert "insaneprime\\assets\\insaneprime.ico" in INSTALLER
     assert (Path(__file__).resolve().parents[1] / "insaneprime" / "assets" / "insaneprime.ico").read_bytes()[:4] == \
         b"\x00\x00\x01\x00"
@@ -387,7 +387,8 @@ def test_the_installer_only_stops_insaneprime_and_keeps_games_and_settings():
     assert "-like '*-m insaneprime*'" in INSTALLER and "jarvis_books*'" not in INSTALLER
     assert "repos/hawpetossjustin25-collab/insaneprime/" in INSTALLER
     removed = [ln for ln in INSTALLER.splitlines() if "Remove-Item -Recurse" in ln]
-    assert removed and all(any(v in ln for v in ("$new", "$old", "$tmp")) for ln in removed)
+    assert removed and all(any(v in ln for v in ("$new", "$old", "$tmp", "'app.next'")) for ln in removed)
+    assert "app.next" not in INSTALLER.replace("(Join-Path $root 'app.next'), (Join-Path $root 'app.next.tmp')", "")
     assert 'throw "tests failed' in INSTALLER
 
 

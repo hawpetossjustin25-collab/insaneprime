@@ -60,3 +60,10 @@ The kit lives in `%LOCALAPPDATA%\InsanePrimeStudio\horde3d` (`~/tools/horde3d` o
 CI builds the Windows kit on every change and keeps it as the `horde3d-kit-win-x64` artifact. Drawing needs an
 OpenGL 2 screen; without one `h3dcheck` exits 2 and the drawing tests are skipped. Screenshots are kept in
 `%LOCALAPPDATA%\InsanePrime\horde3d_checks`.
+
+## Always improving, always up to date
+
+Every 4 hours a GitHub job (the RSI) has Gemini build one improvement, runs every test until they pass, has a second
+review check it, and only then ships it. Installed copies download each new version in the background, check its
+fingerprint, run its tests on your computer, and switch to it the next time you open InsanePrime. If the new version
+doesn't start properly, the previous one comes back by itself. Your games and settings are never touched.

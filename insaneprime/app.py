@@ -7,11 +7,12 @@ import getpass
 import json
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QByteArray, pyqtSignal
+from PyQt6.QtCore import QByteArray, QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox
@@ -140,14 +141,99 @@ class MainWindow(QMainWindow):
             self._server = None
 
 
+def self_check() -> int:
+    """Imports everything and builds the real window on a scratch home: a broken update fails here, not on screen."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="insaneprime-check-") as tmp:
+        win = MainWindow(StudioHub(Path(tmp)), JarvisLink())
+        win.studio.shutdown()
+        win.deleteLater()
+    print("InsanePrime self-check ok")
+    return 0
+
+
+class AutoUpdates(QObject):
+    """Installed copies look for a new preview 2 minutes after start and then every 4 hours, download, test and stage
+    it off the window thread (updater.Updater), and confirm a good start of a fresh update after CONFIRM_MS."""
+    FIRST_MS = 2 * 60 * 1000
+    EVERY_MS = 4 * 3600 * 1000
+    CONFIRM_MS = 60 * 1000
+    finished = pyqtSignal(dict)
+
+    def __init__(self, hub: StudioHub, win: MainWindow, app_dir: Optional[Path] = None):
+        super().__init__(win)
+        from insaneprime import updater
+        from insaneprime.paths import app_root
+        self.hub, self.win = hub, win
+        self.app_dir = Path(app_dir) if app_dir else app_root()
+        self.root = updater.install_root(self.app_dir)
+        self._busy = threading.Lock()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.round)
+        self.finished.connect(win.studio.show_auto_update)
+        win.studio.auto_update_box.toggled.connect(self.switched)
+
+    def start(self) -> bool:
+        if self.root is None:
+            return False
+        QTimer.singleShot(self.CONFIRM_MS, self.confirm)  # a version already in trial is confirmed even when off
+        if not self.hub.settings().get("auto_update", True):
+            return False
+        QTimer.singleShot(self.FIRST_MS, self.round)
+        self.timer.start(self.EVERY_MS)
+        return True
+
+    def switched(self, on: bool) -> None:
+        if self.root is None:
+            return
+        from insaneprime import launcher
+        if not on:
+            self.timer.stop()
+            launcher.discard_staged(self.root)
+        elif not self.timer.isActive():
+            QTimer.singleShot(self.FIRST_MS, self.round)
+            self.timer.start(self.EVERY_MS)
+
+    def confirm(self) -> bool:
+        from insaneprime import launcher
+        return launcher.confirm(self.root, self.app_dir)
+
+    def round(self) -> bool:
+        if not self.hub.settings()["auto_update"] or not self._busy.acquire(blocking=False):
+            return False
+
+        def work():
+            from insaneprime import updater
+            try:
+                up = updater.Updater(self.root, self.hub.home, self.hub.installed_commit(),
+                                     **({"get": self.hub.fetch} if self.hub.fetch else {}))
+                result = up.step()
+            except Exception as exc:  # a failed round is reported, never fatal
+                log.exception("update round failed")
+                result = {"state": "failed", "error": repr(exc)}
+            finally:
+                self._busy.release()
+            if not self.hub.settings()["auto_update"]:  # switched off while this round was staging
+                from insaneprime import launcher
+                if launcher.discard_staged(self.root):
+                    result = launcher.read_state(self.root)
+            self.finished.emit(result)
+        threading.Thread(target=work, name="insaneprime-updates", daemon=True).start()
+        return True
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="insaneprime", description=TITLE)
     ap.add_argument("--game", default="", help="a game folder to open")
     ap.add_argument("--background", action="store_true", help="start without showing the window (for Jarvis)")
     ap.add_argument("--no-control", action="store_true", help="don't start the control API for Jarvis")
+    ap.add_argument("--self-check", action="store_true", help="build the window with a scratch home and exit 0 "
+                    "(the launcher runs this before keeping an update)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    if args.self_check:
+        return self_check()
     app.setApplicationName(TITLE)
     name = instance_name()
     game = str(Path(args.game).expanduser()) if args.game else ""
@@ -172,6 +258,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         win.show()
     app.setQuitOnLastWindowClosed(not args.background)
     app.aboutToQuit.connect(win.shutdown)
+    auto = AutoUpdates(hub, win)
+    auto.start()
     try:
         return app.exec()
     finally:
