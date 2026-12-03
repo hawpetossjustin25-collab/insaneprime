@@ -351,16 +351,52 @@ def test_config_is_checked_and_engine_files_are_always_protected(tmp_path):
 def test_the_rsi_workflow_runs_on_a_schedule_and_only_pushes_a_shipped_commit():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "insaneprime-rsi.yml").read_text())
     on = wf[True] if True in wf else wf["on"]
-    assert "schedule" in on and "workflow_dispatch" in on
-    job = wf["jobs"]["improve"]
-    assert job["runs-on"] == "windows-latest" and wf["concurrency"]["cancel-in-progress"] is False
-    steps = {s.get("name"): s for s in job["steps"]}
+    assert "schedule" in on and "workflow_dispatch" in on and wf["permissions"] == {"contents": "read"}
+    assert wf["concurrency"]["cancel-in-progress"] is False
+    improve, verify, ship = (wf["jobs"][j] for j in ("improve", "verify", "ship"))
+    # the code Gemini writes only runs where nothing can be written to the repository
+    assert improve["runs-on"] == "windows-latest" and improve["permissions"] == {"contents": "read", "issues": "read"}
+    assert verify["permissions"] == {"contents": "read"} and "secrets." not in yaml.safe_dump(verify)
+    steps = {s.get("name"): s for s in improve["steps"]}
     run = steps["Run one RSI round"]
     assert run["env"]["GEMINI_API_KEY"] == "${{ secrets.GEMINI_API_KEY }}" and "python -m rsi" in run["run"]
-    push = steps["Push the tested commit to main"]
-    assert "steps.rsi.outputs.result == 'shipped'" in push["if"]
+    assert steps["Check out main"]["with"] == {"ref": "main", "fetch-depth": 0, "persist-credentials": False}
+    assert any("pytest" in str(s.get("run")) for s in verify["steps"])
+    assert ship["needs"] == ["improve", "verify"] and ship["permissions"] == {"contents": "write", "actions": "write"}
+    assert not any("setup-python" in str(s.get("uses")) or "python" in str(s.get("run")) for s in ship["steps"])
+    sship = {s.get("name"): s for s in ship["steps"]}
+    push = sship["Push the tested commit to main"]
+    assert "needs.improve.outputs.result == 'shipped'" in ship["if"]
     assert '"$COMMIT:refs/heads/main"' in push["run"] and "--force" not in push["run"] and " -f " not in push["run"]
-    assert 'test "$(git rev-list --count "$start..$COMMIT")" = 1' in push["run"]
-    assert "gh workflow run insaneprime-updates.yml" in steps["Publish the update"]["run"]
-    checkout = steps["Check out main"]
-    assert checkout["with"]["ref"] == "main"
+    assert 'test "$(git rev-list --count "$START..$COMMIT")" = 1' in push["run"]
+    assert 'test "$(git rev-parse HEAD)" = "$START"' in push["run"]
+    assert "gh workflow run insaneprime-updates.yml" in sship["Publish the update"]["run"]
+
+
+def test_a_test_swapped_for_two_others_is_still_a_removed_test(repo, tmp_path):
+    swap = {"summary": "swap", "files": [SUB_OK["files"][0], {"path": "tests/test_calc.py", "content":
+            "from app.calc import sub\n\n\ndef test_a():\n    assert sub(2, 1) == 1\n\n\n"
+            "def test_b():\n    assert sub(1, 1) == 0\n"}]}
+    restored = {**SUB_OK, "files": SUB_OK["files"] + [{"path": "tests/test_calc.py", "content":
+                (repo / "tests" / "test_calc.py").read_text()}]}
+    fake = FakeLLM([swap, restored])
+    out = make(repo, fake, tmp_path).run()
+    assert out.result == "shipped" and len(out.attempts) == 2
+    assert "tests/test_calc.py::test_add" in [p for s, p in fake.prompts if s is EDIT][1]
+
+
+def test_copied_code_keeps_its_licence_when_a_later_try_only_fixes_it(repo, tmp_path):
+    _scouting(repo, "MIT")
+    first = {**SUB_BROKEN, "copied_from": ["someone/godot-kit:src/sub.py"]}
+    out = make(repo, FakeLLM([first, SUB_OK]), tmp_path, scout=FakeScout("MIT"), repo="me/calc").run()
+    assert out.result == "shipped" and len(out.attempts) == 2
+    assert "src/sub.py" in (repo / "THIRD_PARTY_NOTICES.md").read_text()
+
+
+def test_a_goal_whose_commit_never_reached_main_is_tried_again(repo, tmp_path):
+    start = sh(repo, "rev-parse", "HEAD").strip()
+    assert make(repo, FakeLLM([SUB_OK]), tmp_path).run().result == "shipped"
+    assert not [c for c in make(repo, FakeLLM(), tmp_path).candidates((0, "")) if c.kind == "goal"]  # on main: done
+    sh(repo, "reset", "-q", "--hard", start)  # the push was rejected: main never got it
+    goals = [c.goal for c in make(repo, FakeLLM(), tmp_path).candidates((0, "")) if c.kind == "goal"]
+    assert goals == ["Add subtraction"]

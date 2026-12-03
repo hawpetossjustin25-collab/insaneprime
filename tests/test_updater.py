@@ -220,18 +220,18 @@ def test_the_installer_sets_up_the_launcher_and_the_icon_starts_it():
     ps = (Path(__file__).resolve().parents[1] / "scripts" / "install_windows.ps1").read_text(encoding="utf-8")
     assert "Copy-Item -Force (Join-Path $app 'insaneprime\\launcher.py') (Join-Path $root 'launcher.pyw')" in ps
     assert "update-state.json" in ps and "$s.Arguments = '\"' + (Join-Path $root 'launcher.pyw') + '\"'" in ps
+    assert "$s.WorkingDirectory = $root" in ps and "$s.WorkingDirectory = $app" not in ps  # app must stay renamable
 
 
-def test_the_real_self_check_builds_the_window(tmp_path):
+def test_the_real_self_check_builds_the_window(qapp):
     from insaneprime import app
     assert app.main(["--self-check"]) == 0
 
 
-def test_the_program_only_runs_update_rounds_when_installed_and_switched_on(tmp_path, monkeypatch):
+def test_the_program_only_runs_update_rounds_when_installed_and_switched_on(qapp, tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     from insaneprime import app
     from insaneprime.workspace import StudioHub
-    QApplication.instance() or QApplication([])
     i = Install(tmp_path)
     hub = StudioHub(i.home)
     win = app.MainWindow(hub)
@@ -254,5 +254,45 @@ def test_the_program_only_runs_update_rounds_when_installed_and_switched_on(tmp_
         assert got == [{"state": "staged", "commit": NEW, "version": "1.2"}]
         win.studio.show_auto_update(got[0])
         assert "goes in the next time InsanePrime starts" in win.studio.update_view.text()
+    finally:
+        win.shutdown()
+
+
+def test_an_update_stopped_between_the_two_renames_puts_the_working_copy_back(tmp_path):
+    i = _staged(tmp_path)
+    launcher.os.replace(i.app, i.root / "app.old")  # power cut right after app -> app.old
+    assert launcher.prepare(i.root, check=lambda app: 0) == "activated"
+    assert (i.app / "insaneprime" / "__main__.py").read_text() == "print('new')\n"
+    assert (i.root / "app.old" / "insaneprime" / "__main__.py").read_text() == "print('old')\n"
+
+
+def test_a_newer_preview_failing_keeps_the_tested_one_that_is_waiting(tmp_path):
+    i = _staged(tmp_path)
+    newer = "e" * 40
+    gh = Release(package(), sha="d" * 64)
+    gh.routes = {k.replace(NEW[:12], newer[:12]): v.replace(NEW, newer).replace(NEW[:12], newer[:12])
+                 for k, v in gh.routes.items()}
+    gh.pkg_url = gh.pkg_url.replace(NEW[:12], newer[:12])
+    state = i.updater(gh, runner=i.runner()).step()
+    assert state["state"] == "staged" and state["commit"] == NEW and newer in state["bad"]
+    assert "SHA-256" in state["newer_failed"]["error"] and (i.root / "app.next").is_dir()
+    assert launcher.prepare(i.root, check=lambda app: 0) == "activated"
+
+
+def test_turning_automatic_updates_off_is_kept_and_stops_the_rounds(qapp, tmp_path):
+    from insaneprime import app
+    from insaneprime.workspace import StudioHub
+    i = Install(tmp_path)
+    hub = StudioHub(i.home)
+    assert hub.settings()["auto_update"] is True
+    win = app.MainWindow(hub)
+    try:
+        assert win.studio.auto_update_box.isChecked()
+        win.studio.auto_update_box.setChecked(False)
+        assert StudioHub(i.home).settings()["auto_update"] is False
+        auto = app.AutoUpdates(hub, win, app_dir=i.app)
+        assert not auto.start() and not auto.round()
+        hub.set_projects_folder(str(tmp_path))  # other settings changes keep it off
+        assert hub.settings()["auto_update"] is False
     finally:
         win.shutdown()
