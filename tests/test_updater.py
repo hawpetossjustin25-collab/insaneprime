@@ -296,3 +296,68 @@ def test_turning_automatic_updates_off_is_kept_and_stops_the_rounds(qapp, tmp_pa
         assert hub.settings()["auto_update"] is False
     finally:
         win.shutdown()
+
+
+def test_an_interrupted_staging_still_blames_the_commit_that_was_really_put_in_place(tmp_path):
+    i = _staged(tmp_path)
+    newer = "e" * 40
+    (i.root / "app.next" / "version.json").write_text(json.dumps({"commit": newer}))  # cut off before the state save
+    assert launcher.prepare(i.root, check=lambda app: 1) == "rolled back"
+    s = launcher.read_state(i.root)
+    assert s["bad"] == [newer] and NEW not in s["bad"]
+
+
+def test_a_roll_back_cut_off_between_its_renames_still_rejects_the_trial_version(tmp_path):
+    i = _staged(tmp_path)
+    assert launcher.prepare(i.root, check=lambda app: 0) == "activated"
+    launcher.os.replace(i.app, i.root / "app.bad")  # power cut right after app -> app.bad
+    assert launcher.prepare(i.root) == "rolled back"
+    assert (i.app / "insaneprime" / "__main__.py").read_text() == "print('old')\n"
+    s = launcher.read_state(i.root)
+    assert s["state"] == "rolled_back" and NEW in s["bad"] and not (i.root / "app.bad").exists()
+    assert not launcher.confirm(i.root, i.app)
+
+
+def test_switching_automatic_updates_off_throws_away_the_waiting_update(qapp, tmp_path):
+    from insaneprime import app
+    from insaneprime.workspace import StudioHub
+    i = _staged(tmp_path)
+    hub = StudioHub(i.home)
+    win = app.MainWindow(hub)
+    try:
+        auto = app.AutoUpdates(hub, win, app_dir=i.app)
+        assert auto.start()
+        win.studio.auto_update_box.setChecked(False)
+        assert not auto.timer.isActive() and not (i.root / "app.next").exists()
+        assert launcher.read_state(i.root)["state"] == "discarded"
+        assert launcher.prepare(i.root, check=lambda app: 0) == "nothing"
+        assert (i.app / "insaneprime" / "__main__.py").read_text() == "print('old')\n"
+        win.studio.auto_update_box.setChecked(True)
+        assert auto.timer.isActive()
+        auto.timer.stop()
+    finally:
+        win.shutdown()
+
+
+def test_a_trial_is_still_confirmed_when_automatic_updates_are_off(qapp, tmp_path, monkeypatch):
+    import time
+    from PyQt6.QtWidgets import QApplication
+    from insaneprime import app
+    from insaneprime.workspace import StudioHub
+    i = _staged(tmp_path)
+    assert launcher.prepare(i.root, check=lambda app: 0) == "activated"
+    hub = StudioHub(i.home)
+    hub.set_auto_update(False)
+    monkeypatch.setattr(app.AutoUpdates, "CONFIRM_MS", 0)
+    win = app.MainWindow(hub)
+    try:
+        auto = app.AutoUpdates(hub, win, app_dir=i.app)
+        assert not auto.start() and not auto.timer.isActive()
+        for _ in range(100):
+            QApplication.processEvents()
+            if launcher.read_state(i.root)["state"] == "ok":
+                break
+            time.sleep(0.01)
+        assert launcher.read_state(i.root)["state"] == "ok"
+    finally:
+        win.shutdown()
