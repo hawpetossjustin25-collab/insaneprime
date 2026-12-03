@@ -362,8 +362,10 @@ class InsanePrimeTab(QWidget):
 
     def _show_updates(self, r: Optional[dict]) -> None:
         if not r:
-            self.update_view.setText("Press <b>Check for updates</b> to look for a new InsanePrime preview on GitHub. "
-                                     "Nothing is ever installed by itself.")
+            self.update_view.setText("InsanePrime updates itself: every 4 hours it looks for a new preview on GitHub, "
+                                     "downloads it, checks its fingerprint and runs its tests on this computer. It "
+                                     "goes in at the next start and goes back to this version if it doesn't start "
+                                     "properly. Press <b>Check for updates</b> to look now.")
             return
         installed = r.get("installed")
         lines = [f"<b>Installed:</b> {html.escape(installed[:12]) if installed else 'unknown'}"]
@@ -387,6 +389,26 @@ class InsanePrimeTab(QWidget):
             lines.append(f"Checked {html.escape(r['checked'])}")
         self.release_btn.setEnabled(bool(self._release_page))
         self.update_view.setText("<br>".join(lines))
+
+    AUTO_STATES = {"testing": "Testing the new version on this computer...",
+                   "staged": "The new version passed its tests here and goes in the next time InsanePrime starts.",
+                   "trial": "Running the new version; it's kept once it has started properly.",
+                   "ok": "The new version started properly and was kept.",
+                   "rolled_back": "The new version didn't start properly, so the previous one was put back.",
+                   "failed": "The new version wasn't installed", "busy": "An update is already running."}
+
+    def show_auto_update(self, r: dict) -> None:
+        """The background updater's latest round, under the check result."""
+        state = str(r.get("state") or "")
+        text = self.AUTO_STATES.get(state)
+        if not text:
+            return
+        if state in ("failed", "rolled_back") and r.get("error"):
+            text += f": {r['error']}" if state == "failed" else f" ({r['error']})"
+        version = r.get("version") or (r.get("commit") or "")[:12]
+        line = f"<b>Automatic update{' ' + html.escape(version) if version else ''}:</b> {html.escape(text)}"
+        old = self.update_view.text().split("<br><b>Automatic update")[0]
+        self.update_view.setText(f"{old}<br>{line}" if old else line)
 
     # ---- updates
     def check_updates(self) -> bool:

@@ -81,6 +81,11 @@ try {
     throw "the new copy couldn't be put in place: $_"
 }
 Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue
+# The launcher puts tested automatic updates in place at start and rolls them back (insaneprime\launcher.py).
+Copy-Item -Force (Join-Path $app 'insaneprime\launcher.py') (Join-Path $root 'launcher.pyw')
+Remove-Item -Recurse -Force (Join-Path $root 'app.next'), (Join-Path $root 'app.next.tmp') -ErrorAction SilentlyContinue
+@{ state = 'ok'; commit = "$Commit".Trim().ToLower(); installed_by = 'installer'
+   at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $root 'update-state.json')
 } finally {
     Remove-Item -Force $lock -ErrorAction SilentlyContinue
 }
@@ -92,7 +97,7 @@ $lnk = Join-Path $desktop 'InsanePrime Game Studio.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $s = $shell.CreateShortcut($lnk)
 $s.TargetPath = $pyw
-$s.Arguments = '-m insaneprime'
+$s.Arguments = '"' + (Join-Path $root 'launcher.pyw') + '"'
 $s.WorkingDirectory = $app
 $s.IconLocation = (Join-Path $app 'insaneprime\assets\insaneprime.ico') + ',0'
 $s.Description = 'InsanePrime Game Studio'
