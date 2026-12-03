@@ -113,7 +113,7 @@ class Controller:
     def tell(self, text: str, kind: str = "task", title: str = "", priority: str = "normal", game: str = "") -> dict:
         return work.enqueue(self._g(game), kind, text, title, priority)
 
-    def call(self, name: str, args: Optional[dict] = None) -> dict:
+    def call(self, name: str, args: Optional[dict] = None, by: str = "Jarvis") -> dict:
         if name not in self.calls:
             return {"ok": False, "error": f"InsanePrime has no {name!r}; it has {', '.join(sorted(self.calls))}"}
         fn, allowed, level = self.calls[name]
@@ -131,7 +131,7 @@ class Controller:
             try:
                 p = self._g(args.get("game", "")) if name not in ("new_game", "suggest") else None
                 if p is not None:
-                    log_activity(p.root, f"jarvis_{name}", True, "by Jarvis")
+                    log_activity(p.root, f"jarvis_{name}", True, f"by {by}")
             except InsanePrimeError:
                 pass
         return out if isinstance(out, dict) else {"ok": True, "result": out}

@@ -18,6 +18,8 @@ insaneprime/
   jarvis_link.py  Jarvis's brain through the NEXUS API (key nexus_insaneprime.key, game role)
   control.py      the control API Jarvis uses (127.0.0.1, Bearer key from control.json)
   apps/           Godot, Blender, Krita, Material Maker adapters and guides
+  voice/          Talk to Jarvis: catalog.py (actions voice may use), intents.py (offline grammar), agent.py
+                  (yes/no gate, brain plans), speech.py + listen.ps1 (Windows speech); tab ui/voice_panel.py
   paths.py safety.py
 scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/package_release.py   update packages
 ```
@@ -62,3 +64,16 @@ scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/packa
   swaps it in at the next start, runs `--self-check`, and rolls back to `app.old` if that fails or the new copy
   doesn't confirm a good start (60 s) twice. Failed commits are never retried. State: `update-state.json`, log:
   `launcher.log`. Tests: tests/test_updater.py.
+
+## Talk to Jarvis (voice control)
+
+Deep doc: `docs/voice-control.md`. Spoken (Windows System.Speech via `voice/listen.ps1`) or typed requests go
+through `VoiceAgent`: common commands use the offline grammar, the rest go to Jarvis's brain (`JarvisLink.ask`,
+purpose `chat`) with the catalog, `guides/voice_control.md` and the current state. Brain answers are untrusted
+(known actions and args only, at most 3). Reads run at once; change and outside actions wait for a spoken or
+clicked yes, held in code. Results are said from the real result (`catalog.summary`). Every action goes through
+`control.Controller.call(..., by="voice")`. A new control call needs a catalog entry to be usable by voice; the test
+checks catalog args and levels match the controller. `change_game` has Jarvis rewrite one game/scripts/*.gd or
+game/scenes/*.tscn (`JarvisLink.write_game`) as a reviewed change; saving such a change by voice runs `check_game`
+and `drafts.undo` puts the old file back when Godot finds errors. In Keep listening only "Jarvis, yes" approves
+(a bare no still cancels). Tests: tests/test_voice.py.

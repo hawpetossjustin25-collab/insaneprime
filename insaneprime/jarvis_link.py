@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 import requests
 
-from insaneprime import drafts
+from insaneprime import drafts, safety
 from insaneprime.paths import jarvis_home
 from insaneprime.workspace import GameProject, InsanePrimeError, log_activity, safe_path
 
@@ -27,6 +27,15 @@ WRITE_SYSTEM = ("You are Jarvis, helping the author make a 3D game in InsanePrim
                 "save. Keep what the author already wrote unless asked to change it. Don't wrap it in a code fence "
                 "and don't add notes about what you did.")
 DESIGN_EXT = (".md", ".txt")
+GAME_EXT = (".gd", ".tscn")
+GAME_DIRS = ("game/scripts/", "game/scenes/")
+MAX_GAME_FILE = 40000
+GAME_SYSTEM = ("You are Jarvis, changing one file of a Godot 4.8 game made in InsanePrime. Write the whole new content "
+               "of the file, ready to save. .gd files are GDScript 2.0 for Godot 4 (tabs for indentation, typed "
+               "variables, CharacterBody3D with velocity and move_and_slide(), @export and @onready). .tscn and .tres "
+               "files are Godot 4 text resources (format=3). Keep everything the change doesn't need to touch: node "
+               "names and paths, input action names, ext_resource ids and uids, and the insaneprime_bridge script. "
+               "Don't wrap it in a code fence and don't add notes about what you did.")
 
 
 class JarvisNotConnected(InsanePrimeError):
@@ -109,18 +118,38 @@ class JarvisLink:
         rel = (rel or "").replace("\\", "/").strip()
         if not rel.startswith("design/") or not rel.lower().endswith(DESIGN_EXT):
             raise InsanePrimeError("Jarvis writes design documents: a .md or .txt file under design/")
+        return self._write(project, rel, goal, WRITE_SYSTEM, 3000, MAX_EXISTING)
+
+    def write_game(self, project: GameProject, rel: str, goal: str) -> dict:
+        """Jarvis changes one of the game's scripts, scenes or resources; also only ever a reviewed change."""
+        rel = (rel or "").replace("\\", "/").strip()
+        if not rel.startswith(GAME_DIRS) or not rel.lower().endswith(GAME_EXT):
+            raise InsanePrimeError("Jarvis changes the game's scripts (game/scripts/*.gd) and scenes (game/scenes/*.tscn)")
+        target = safe_path(project.root, rel)
+        if target.is_file() and target.stat().st_size > MAX_GAME_FILE:
+            raise InsanePrimeError(f"{rel} is too big for Jarvis to rewrite safely in one go; change it in Godot")
+        files = sorted(str(f.relative_to(project.root)).replace("\\", "/") for f in project.game_dir.rglob("*")
+                       if f.suffix.lower() in GAME_EXT and ".godot" not in f.parts)[:60]
+        settings = safe_path(project.root, "game/project.godot")
+        extra = (f"The game's files: {', '.join(files)}\n\n"
+                 + (f"game/project.godot:\n{settings.read_text(encoding='utf-8', errors='replace')[:4000]}\n\n"
+                    if settings.is_file() and rel != "game/project.godot" else ""))
+        return self._write(project, rel, goal, GAME_SYSTEM, 8000, MAX_GAME_FILE, extra)
+
+    def _write(self, project: GameProject, rel: str, goal: str, system: str, max_tokens: int, most: int,
+               extra: str = "") -> dict:
         if not (goal or "").strip():
             raise InsanePrimeError("say what Jarvis should write")
         target = safe_path(project.root, rel)
         before = target.read_bytes() if target.is_file() else None
-        existing = before.decode("utf-8", errors="replace")[:MAX_EXISTING] if before is not None else ""
+        existing = before.decode("utf-8", errors="replace")[:most] if before is not None else ""
         brief = safe_path(project.root, "design/brief.md")
         context = brief.read_text(encoding="utf-8", errors="replace")[:4000] if brief.is_file() and rel != "design/brief.md" else ""
         prompt = (f"Game: {project.name}\nFile: {rel}\nWhat the author wants: {goal.strip()}\n\n"
-                  + (f"The game's brief:\n{context}\n\n" if context else "")
+                  + (f"The game's brief:\n{context}\n\n" if context else "") + extra
                   + (f"What {rel} says now:\n{existing}\n" if existing else f"{rel} doesn't exist yet.\n"))
         try:
-            answer = self.ask(prompt, "game_design", WRITE_SYSTEM, 3000)
+            answer = self.ask(prompt, "game_design", system, max_tokens)
         except InsanePrimeError as exc:
             log_activity(project.root, "ask_jarvis", False, f"{rel}: {exc}")
             raise
@@ -129,6 +158,10 @@ class JarvisLink:
             log_activity(project.root, "ask_jarvis", False, f"{rel} changed while Jarvis was writing")
             raise InsanePrimeError(f"{rel} changed while Jarvis was writing, so his version is out of date. Ask again.")
         text = _unfence(answer["text"])
+        why = safety.blocked(text) if rel.lower().endswith(GAME_EXT) else None
+        if why:  # Godot runs a saved script when the game is checked: refuse it before it can be saved
+            log_activity(project.root, "ask_jarvis", False, f"{rel}: refused, the code {why}")
+            raise InsanePrimeError(f"Jarvis's version of {rel} was refused because the code {why}.")
         change = drafts.propose(project, rel, text + ("\n" if not text.endswith("\n") else ""),
                                 f"Jarvis ({answer.get('model') or 'brain'}): {goal.strip()[:200]}")
         log_activity(project.root, "ask_jarvis", True, f"{rel}: change {change['draft']} waits for your review")

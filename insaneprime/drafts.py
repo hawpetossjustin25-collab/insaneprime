@@ -9,7 +9,9 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import uuid
+from typing import Optional
 from pathlib import Path
 
 from insaneprime.workspace import GameProject, InsanePrimeError, _now, log_activity, notes_path, safe_path
@@ -58,7 +60,7 @@ def propose(project: GameProject, rel: str, content: str, summary: str = "") -> 
                                      lineterm=""))
     draft = {"id": uuid.uuid4().hex[:10], "at": _now(), "file": rel, "summary": (summary or "").strip()[:300],
              "expected_sha256": _sha(old) if old is not None else None, "content": content or "",
-             "status": "proposed", "work_item": item}
+             "status": "proposed", "work_item": item, "written_ns": time.time_ns()}
     folder = _drafts(project)
     folder.mkdir(parents=True, exist_ok=True)
     _write_json(folder / f"{draft['id']}.json", json.dumps(draft, indent=2))
@@ -92,14 +94,15 @@ def load(project: GameProject, draft_id: str) -> dict:
 def pending(project: GameProject) -> list[dict]:
     folder = _drafts(project)
     out = []
-    for f in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+    for f in folder.glob("*.json") if folder.is_dir() else ():
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
+            written = d.get("written_ns") or f.stat().st_mtime_ns  # file times can be a few ms coarse
         except (OSError, ValueError):  # a change being written right now, or a damaged file: not a reviewable change
             continue
         if d.get("status") == "proposed":
-            out.append({k: d[k] for k in ("id", "at", "file", "summary")})
-    return out
+            out.append((d["at"], written, {k: d[k] for k in ("id", "at", "file", "summary")}))
+    return [d for _, _, d in sorted(out, key=lambda x: (x[0], x[1]))]  # oldest first; ids are random
 
 
 def _mark(project: GameProject, draft: dict, status: str) -> None:
@@ -129,6 +132,30 @@ def apply(project: GameProject, draft_id: str) -> dict:
     _mark(project, draft, "applied")
     log_activity(project.root, "apply_change", True, f"saved {rel}", draft=draft_id)
     return {"ok": True, "saved": rel, "backup": str(backup.relative_to(project.root)) if backup else None}
+
+
+def undo(project: GameProject, draft_id: str, backup: Optional[str], review_again: bool = False) -> dict:
+    """Puts back what a saved change replaced (its backup, or no file when the change made it).
+    review_again puts the change back in the review list, e.g. when nothing could check it."""
+    draft = load(project, draft_id)
+    if draft["status"] != "applied":
+        raise InsanePrimeError(f"draft {draft_id} is {draft['status']}, not saved, so there's nothing to put back")
+    rel, target = _check(project, draft["file"])
+    now = target.read_bytes() if target.is_file() else None
+    if now is None or now != draft["content"].encode("utf-8"):
+        raise InsanePrimeError(f"{rel} was changed again after it was saved, so the newer version is kept")
+    if backup:
+        src = (project.root / backup).resolve()
+        if project.root.resolve() / "notes" / "backups" not in src.parents or not src.is_file():
+            raise InsanePrimeError(f"the backup of {rel} isn't there, so it can't be put back")
+        tmp = target.with_name(target.name + ".jarvis-tmp")
+        shutil.copy2(src, tmp)
+        tmp.replace(target)
+    else:
+        target.unlink(missing_ok=True)
+    _mark(project, draft, "proposed" if review_again else "undone")
+    log_activity(project.root, "undo_change", True, f"put back {rel}", draft=draft_id)
+    return {"ok": True, "restored": rel}
 
 
 def reject(project: GameProject, draft_id: str) -> dict:

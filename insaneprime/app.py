@@ -53,13 +53,13 @@ def hand_off(name: str, message: dict) -> bool:
 class MainWindow(QMainWindow):
     show_requested = pyqtSignal(str)  # a game folder, or "" for just the window; safe to emit from any thread
 
-    def __init__(self, hub: StudioHub, link: Optional[JarvisLink] = None, ask=None):
+    def __init__(self, hub: StudioHub, link: Optional[JarvisLink] = None, ask=None, controller=None):
         super().__init__()
         self.setWindowTitle(TITLE)
         self.setWindowIcon(QIcon(str(ICON)))
         self.resize(1280, 800)
         self.hub = hub
-        self.studio = InsanePrimeTab(hub, self, ask=ask, link=link)
+        self.studio = InsanePrimeTab(hub, self, ask=ask, link=link, controller=controller)
         self.setCentralWidget(self.studio)
         self.show_requested.connect(self.bring_up)
         self._server: Optional[QLocalServer] = None
@@ -242,11 +242,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     home = default_home()
     hub = StudioHub(home)
     link = JarvisLink()
-    win = MainWindow(hub, link)
+    controller = Controller(hub, link)
+    win = MainWindow(hub, link, controller=controller)
+    controller.show = lambda folder: win.show_requested.emit(folder or "")
     win.listen(name)
     control = None
     if not args.no_control:
-        control = ControlServer(Controller(hub, link, show=lambda folder: win.show_requested.emit(folder or "")), home)
+        control = ControlServer(controller, home)
         try:
             control.start()
         except OSError as exc:
