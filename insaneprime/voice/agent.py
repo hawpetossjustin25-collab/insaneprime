@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
-from insaneprime import drafts, plan
+from insaneprime import drafts, plan, safety
 from insaneprime.jarvis_link import JarvisNotConnected
 from pathlib import Path
 from insaneprime.voice import catalog, intents
@@ -202,7 +202,7 @@ class VoiceAgent:
             elif isinstance(v, (str, int, float)):
                 args[k] = str(v).strip()[:4000]
         if "game" in a.args and not args.get("game") and self.controller.hub.last_project is not None:
-            args["game"] = self.controller.hub.last_project.name  # a yes later still means this game, not whichever is open then
+            args["game"] = str(self.controller.hub.last_project.root)  # a later yes still means this very game
         missing = [k for k in a.required if k not in args]
         if missing:
             raise InsanePrimeError(f"({name} needs {', '.join(missing)}.)")
@@ -280,15 +280,20 @@ class VoiceAgent:
     def _check_saved(self, s: Step, saved: dict, ran: list) -> tuple[bool, str]:
         """A saved script or scene: Godot loads the game, and a change that breaks it is put back at once."""
         game = s.args.get("game", "")
-        check = self.controller.call("check_game", {"game": game} if game else {}, by="voice")
+        project = self.controller._g(game)
+        why = safety.blocked((project.root / s.file).read_text(encoding="utf-8", errors="replace"))
+        if why:
+            check = {"ok": False, "errors": [f"the code {why}, so Godot wasn't started"]}
+        elif not self.controller.hub.app_path("godot"):  # nothing can check it: the change stays, unchecked
+            return True, f"I saved {s.file}, but I couldn't check it because Godot isn't set up."
+        else:
+            check = self.controller.call("check_game", {"game": game} if game else {}, by="voice")
         ran.append({"call": "check_game", "args": {}, "ok": bool(check.get("ok")), "result": check})
         if check.get("ok"):
             return True, f"I saved {s.file}, and Godot loads the game with no errors."
-        if "errors" not in check:  # Godot couldn't run at all: the change stays, unchecked
-            return True, f"I saved {s.file}, but I couldn't check it: {check.get('error', 'Godot did not run')}."
-        problems = catalog._list(check.get("errors") or ["the game didn't load"], 2)
+        problems = catalog._list(check.get("errors") or [check.get("error") or "the game didn't load"], 2)
         try:
-            drafts.undo(self.controller._g(game), s.args["draft"], saved.get("backup"))
+            drafts.undo(project, s.args["draft"], saved.get("backup"))
         except InsanePrimeError as exc:
             return False, f"I saved {s.file}, but Godot found problems: {problems}. I couldn't put it back: {exc}"
         ran.append({"call": "undo_change", "args": {"draft": s.args["draft"]}, "ok": True, "result": {}})

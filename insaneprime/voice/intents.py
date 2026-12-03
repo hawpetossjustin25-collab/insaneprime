@@ -41,10 +41,11 @@ def answer(text: str) -> Optional[bool]:
         return None
     if t in NO or any(t.startswith(n + " ") for n in NO if n not in ("no",)) or re.match(r"^no\b(?! problem)", t):
         return False
-    if _NEGATED.search(t):  # "okay, don't do it" is a no, whatever it starts with
-        return False
-    if t in YES or any(t.startswith(y + " ") for y in YES):
+    if t in YES:
         return True
+    if any(t.startswith(y + " ") for y in YES):
+        return not _NEGATED.search(t)  # "okay, don't do it" is a no
+    return None
     return None
 
 

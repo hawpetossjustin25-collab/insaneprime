@@ -92,7 +92,7 @@ def catalog_text(controller) -> str:
 
 def describe(name: str, args: dict, game: str = "", file: str = "") -> str:
     a = ACTIONS[name]
-    fill = {"game": args.get("game") or game or "the open game", "text": str(args.get("text", ""))[:160],
+    fill = {"game": game or args.get("game") or "the open game", "text": str(args.get("text", ""))[:160],
             "name": args.get("name", ""), "file": file or args.get("file") or "it",
             "app_label": APP_LABELS.get(args.get("app", ""), args.get("app", "the app")),
             "seconds": args.get("seconds") or 10}

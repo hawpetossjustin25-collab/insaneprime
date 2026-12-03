@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from typing import Optional
 from pathlib import Path
@@ -59,7 +60,7 @@ def propose(project: GameProject, rel: str, content: str, summary: str = "") -> 
                                      lineterm=""))
     draft = {"id": uuid.uuid4().hex[:10], "at": _now(), "file": rel, "summary": (summary or "").strip()[:300],
              "expected_sha256": _sha(old) if old is not None else None, "content": content or "",
-             "status": "proposed", "work_item": item}
+             "status": "proposed", "work_item": item, "written_ns": time.time_ns()}
     folder = _drafts(project)
     folder.mkdir(parents=True, exist_ok=True)
     _write_json(folder / f"{draft['id']}.json", json.dumps(draft, indent=2))
@@ -96,7 +97,7 @@ def pending(project: GameProject) -> list[dict]:
     for f in folder.glob("*.json") if folder.is_dir() else ():
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
-            written = f.stat().st_mtime_ns
+            written = d.get("written_ns") or f.stat().st_mtime_ns  # file times can be a few ms coarse
         except (OSError, ValueError):  # a change being written right now, or a damaged file: not a reviewable change
             continue
         if d.get("status") == "proposed":
@@ -139,6 +140,9 @@ def undo(project: GameProject, draft_id: str, backup: Optional[str]) -> dict:
     if draft["status"] != "applied":
         raise InsanePrimeError(f"draft {draft_id} is {draft['status']}, not saved, so there's nothing to put back")
     rel, target = _check(project, draft["file"])
+    now = target.read_bytes() if target.is_file() else None
+    if now is None or now != draft["content"].encode("utf-8"):
+        raise InsanePrimeError(f"{rel} was changed again after it was saved, so the newer version is kept")
     if backup:
         src = (project.root / backup).resolve()
         if project.root.resolve() / "notes" / "backups" not in src.parents or not src.is_file():

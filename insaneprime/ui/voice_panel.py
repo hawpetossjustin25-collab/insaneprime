@@ -117,7 +117,8 @@ class VoicePanel(QWidget):
                        "changed": False}
             if not self._closed:
                 self.relay.reply.emit(out)
-        threading.Thread(target=work, name="insaneprime-voice", daemon=True).start()
+        # Not a daemon: closing the studio waits for a running action, so a Godot check can still put a broken file back.
+        threading.Thread(target=work, name="insaneprime-voice").start()
         return True
 
     def confirm(self, yes: bool) -> bool:

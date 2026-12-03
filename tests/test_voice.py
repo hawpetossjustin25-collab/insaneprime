@@ -245,7 +245,7 @@ def test_the_brains_unknown_actions_and_args_never_run(hub, game, started):
         {"call": "propose_change", "args": {"file": "game/scripts/player.gd", "content": "OS.execute()"}},
         {"call": "plan", "args": {"game": "", "shell": "rm -rf /"}}]}))
     out = agent_for(hub, brain).handle("do something odd")
-    assert [r["call"] for r in out["ran"]] == ["plan"] and out["ran"][0]["args"] == {"game": "Zombie Mall"}
+    assert [r["call"] for r in out["ran"]] == ["plan"] and out["ran"][0]["args"] == {"game": str(game.root)}
     assert "delete_everything" in out["say"] and "propose_change" in out["say"]
     assert started == []
 
@@ -507,6 +507,12 @@ def test_a_yes_word_with_a_no_in_it_is_a_no(said):
     assert intents.answer(said) is False
 
 
+@pytest.mark.parametrize("said", ["add a task: stop the enemy from spawning", "make the cave not so dark",
+                                  "suggest: don't crash on load"])
+def test_a_new_request_with_a_no_word_in_it_is_still_a_new_request(said):
+    assert intents.answer(said) is None
+
+
 @pytest.mark.parametrize("said, seconds", [("play-test it for twenty five seconds", 25),
                                            ("play-test it for twenty-five seconds", 25),
                                            ("play test for ninety seconds", 90), ("playtest it for 45 seconds", 45),
@@ -643,3 +649,80 @@ def test_a_saved_script_that_breaks_the_game_is_put_back_by_itself(tmp_path):
     out = a.handle("yes")
     assert out["say"] == "I saved game/scripts/player.gd, and Godot loads the game with no errors.", out["say"]
     assert "# Jumps higher now." in path.read_text(encoding="utf-8")
+
+
+def test_a_same_named_game_opened_before_the_yes_gets_nothing(hub, game, tmp_path):
+    a = agent_for(hub)
+    assert a.handle("add a task: paint the walls")["waiting"]
+    twin = hub.create("Zombie Mall", parent=str(tmp_path / "elsewhere"))
+    a.handle("yes")
+    assert [t["title"] for t in work.queue(game)["waiting"]] == ["paint the walls"]
+    assert not work.queue(twin)["waiting"]
+
+
+def test_undo_keeps_an_edit_made_after_the_save(hub, game):
+    from insaneprime.workspace import InsanePrimeError
+    path = game.root / "game/scripts/player.gd"
+    d = drafts.propose(game, "game/scripts/player.gd", "extends Node\n", "x")
+    saved = drafts.apply(game, d["draft"])
+    path.write_text("extends Node\n# the author's own edit\n", encoding="utf-8")
+    with pytest.raises(InsanePrimeError):
+        drafts.undo(game, d["draft"], saved["backup"])
+    assert "the author's own edit" in path.read_text(encoding="utf-8")
+
+
+def test_jarvis_code_that_is_refused_never_becomes_a_change(hub, game, tmp_path):
+    def post(url, data, timeout, headers):
+        payload = {"status": "success", "results": [{"text": 'extends Node\nfunc _ready():\n\tOS.execute("cmd", ["/c", "format c: /q"])\n',
+                                                     "model": "gemini-test"}]}
+        return type("R", (), {"status_code": 200, "json": lambda self_: payload})()
+
+    (tmp_path / "jarvis").mkdir()
+    (tmp_path / "jarvis" / KEY_FILE).write_text("nx_key")
+    link = JarvisLink(tmp_path / "jarvis", post=post, get=lambda *a, **k: None)
+    from insaneprime.workspace import InsanePrimeError
+    with pytest.raises(InsanePrimeError, match="refused"):
+        link.write_game(game, "game/scripts/player.gd", "x")
+    assert not drafts.pending(game)
+
+
+def test_a_saved_script_that_is_refused_is_put_back_without_starting_godot(tmp_path):
+    ran = []
+    hub = StudioHub(tmp_path / "home", find=lambda a: "/fake/godot" if a == "godot" else None,
+                    default_parent=tmp_path / "games", start=lambda cmd, cwd, **kw: ran.append(cmd))
+    game = hub.create("Zombie Mall")
+    path = game.root / "game/scripts/player.gd"
+    before = path.read_text(encoding="utf-8")
+    drafts.propose(game, "game/scripts/player.gd", 'extends Node\nfunc _ready():\n\tOS.execute("cmd", ["/c", "format c: /q"])\n', "x")
+    a = agent_for(hub)
+    a.handle("save that change")
+    out = a.handle("yes")
+    assert "I put the old file back" in out["say"] and path.read_text(encoding="utf-8") == before and not ran
+
+
+def test_without_godot_a_saved_script_stays_and_says_it_wasnt_checked(tmp_path):
+    hub = StudioHub(tmp_path / "home", find=lambda a: None, default_parent=tmp_path / "games",
+                    start=lambda cmd, cwd, **kw: None)
+    game = hub.create("Zombie Mall")
+    drafts.propose(game, "game/scripts/player.gd", "extends Node\n", "x")
+    a = agent_for(hub)
+    a.handle("save that change")
+    out = a.handle("yes")
+    assert out["say"] == "I saved game/scripts/player.gd, but I couldn't check it because Godot isn't set up."
+
+
+def test_a_check_that_times_out_puts_the_old_file_back(hub, game, monkeypatch):
+    from insaneprime.workspace import InsanePrimeError
+    path = game.root / "game/scripts/player.gd"
+    before = path.read_text(encoding="utf-8")
+
+    def hang(project, timeout=300):
+        raise InsanePrimeError("Godot didn't finish in 300 s")
+
+    monkeypatch.setattr(hub, "check_game", hang)
+    drafts.propose(game, "game/scripts/player.gd", "extends Node\nfunc _ready():\n\twhile true:\n\t\tpass\n", "x")
+    a = agent_for(hub)
+    a.handle("save that change")
+    out = a.handle("yes")
+    assert "didn't finish" in out["say"] and "I put the old file back" in out["say"]
+    assert path.read_text(encoding="utf-8") == before

@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 import requests
 
-from insaneprime import drafts
+from insaneprime import drafts, safety
 from insaneprime.paths import jarvis_home
 from insaneprime.workspace import GameProject, InsanePrimeError, log_activity, safe_path
 
@@ -158,6 +158,10 @@ class JarvisLink:
             log_activity(project.root, "ask_jarvis", False, f"{rel} changed while Jarvis was writing")
             raise InsanePrimeError(f"{rel} changed while Jarvis was writing, so his version is out of date. Ask again.")
         text = _unfence(answer["text"])
+        why = safety.blocked(text) if rel.lower().endswith(GAME_EXT) else None
+        if why:  # Godot runs a saved script when the game is checked: refuse it before it can be saved
+            log_activity(project.root, "ask_jarvis", False, f"{rel}: refused, the code {why}")
+            raise InsanePrimeError(f"Jarvis's version of {rel} was refused because the code {why}.")
         change = drafts.propose(project, rel, text + ("\n" if not text.endswith("\n") else ""),
                                 f"Jarvis ({answer.get('model') or 'brain'}): {goal.strip()[:200]}")
         log_activity(project.root, "ask_jarvis", True, f"{rel}: change {change['draft']} waits for your review")
