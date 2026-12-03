@@ -188,6 +188,18 @@ def test_a_403_from_github_keeps_the_login(tmp_path):
     assert box.items()[0]["state"] == UNSENT
 
 
+def test_an_account_without_access_shows_sign_in_but_keeps_its_login(tmp_path):
+    forgotten = []
+
+    def denied(method, url, body, headers):
+        return 403, {"message": "Resource not accessible by personal access token"}
+    box = SuggestionBox(tmp_path / "home", repo=REPO, http=denied, token=lambda interactive=False: "tok",
+                        forget=forgotten.append)
+    box.add("Add birds")
+    r = box.sync()
+    assert not r["ok"] and not r["signed_in"] and "owner's account" in r["why"] and forgotten == []
+
+
 def test_without_git_installed_the_tab_says_what_to_install(tmp_path, gh, monkeypatch):
     monkeypatch.setattr(suggestions.shutil, "which", lambda name: None)
     box = SuggestionBox(tmp_path / "home", repo=REPO, http=gh)

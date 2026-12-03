@@ -49,7 +49,11 @@ _logins: dict[str, str] = {}  # token -> the GitHub username GCM gave it, so a d
 
 
 class SignedOut(OSError):
-    """GitHub refused the saved login (expired or revoked)."""
+    """GitHub refused the saved login: expired or revoked (dead), or an account without access to the repo."""
+
+    def __init__(self, why: str, dead: bool = True):
+        super().__init__(why)
+        self.dead = dead
 
 
 def _sync_lock(path: Path) -> threading.Lock:
@@ -205,14 +209,14 @@ class SuggestionBox:
             raise OSError(f"couldn't reach GitHub ({exc.__class__.__name__})") from exc
 
     def _ensure_label(self, token: str) -> None:
-        status, _ = self._call("GET", f"/labels/{LABEL}", token)
+        status, body = self._call("GET", f"/labels/{LABEL}", token)
         if status == 404:
             status, body = self._call("POST", "/labels", token, {"name": LABEL, "color": "5319e7",
                                                                  "description": "Work for the self-improver (RSI)"})
             if status not in (201, 422):  # 422: someone made it meanwhile
                 raise _error("make the rsi label", status, body)
         elif status != 200:
-            raise _error("read the rsi label", status, {})
+            raise _error("read the rsi label", status, body)
 
     def _filed(self, token: str) -> dict[str, dict]:
         """Issues this program filed already, by suggestion id (from the hidden marker)."""
@@ -290,7 +294,7 @@ class SuggestionBox:
                              error="")
         except OSError as exc:
             signed_in = not isinstance(exc, SignedOut)
-            if not signed_in:
+            if not signed_in and exc.dead:
                 (self._forget or forget_token)(token)
             for i in self.items():
                 if i["state"] == UNSENT:
@@ -307,14 +311,21 @@ def _state(issue: dict) -> str:
 
 def _error(what: str, status: int, body: object) -> OSError:
     # Only 401 means the login is dead; a 403 is also how GitHub says "rate limited" or "no access to this repo".
-    return (SignedOut if status == 401 else OSError)(_why(what, status, body))
+    why = _why(what, status, body)
+    if status == 401:
+        return SignedOut(why)
+    if status == 403 and "rate limit" not in why.lower():  # an account without access: offer a different sign-in
+        return SignedOut(why, dead=False)
+    return OSError(why)
 
 
 def _why(what: str, status: int, body: object) -> str:
     msg = body.get("message", "") if isinstance(body, dict) else ""
     if status == 401:
         return f"GitHub refused to {what} ({status}): sign in to GitHub again. {msg}".strip()
+    if status == 403 and "rate limit" in msg.lower():
+        return f"GitHub refused to {what} (403) for a while (too many requests). It's tried again later. {msg}".strip()
     if status == 403:
-        return f"GitHub refused to {what} (403), maybe for a while (too many requests). It's tried again later. " \
-               f"{msg}".strip()
+        return f"GitHub refused to {what} (403): this GitHub account can't add issues to {REPO}. Sign in with the " \
+               f"owner's account. {msg}".strip()
     return f"Couldn't {what}: GitHub answered {status}. {msg}".strip()
