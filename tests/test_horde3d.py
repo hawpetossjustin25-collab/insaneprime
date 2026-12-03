@@ -6,6 +6,7 @@ import json
 import os
 import struct
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -290,3 +291,103 @@ def test_command_line_installs_and_checks(tmp_path, monkeypatch, capsys):
     (tmp_path / "kit" / f"h3dcheck{EXE}").unlink()
     assert main(["horde3d_check"]) == 1
     assert "wasn't found" in json.loads(capsys.readouterr().out)["error"]
+
+
+# ---- review fixes: bounded reads, mirrored and stretched models, odd names, folders --------------------------------
+def test_refuses_accessors_whose_elements_overlap_or_are_too_many(tmp_path):
+    def overlap(g):
+        g["bufferViews"][0]["byteStride"] = 4
+    with pytest.raises(Horde3DError, match="bad stride"):
+        read_glb(make_glb(tmp_path / "o.glb", json_patch=overlap))
+
+    def huge(g):
+        g["accessors"][0]["count"] = horde3d.MAX_ELEMENTS + 1
+    with pytest.raises(Horde3DError, match="too many elements"):
+        read_glb(make_glb(tmp_path / "h.glb", json_patch=huge))
+
+
+def _outward(m) -> bool:
+    for t in range(0, len(m.indices), 3):
+        a, b, c = (m.positions[i] for i in m.indices[t:t + 3])
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)]
+        n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        if sum(n[k] * (a[k] + b[k] + c[k]) for k in range(3)) <= 0:
+            return False
+    return True
+
+
+@pytest.mark.parametrize("scale", [(1, 1, 1), (-1, 1, 1), (2, -3, 0.5)])
+def test_mirrored_models_keep_their_faces_pointing_out(tmp_path, scale):
+    (m,) = read_glb(make_glb(tmp_path / "m.glb", nodes=[{"mesh": 0, "name": "Crate", "scale": list(scale)}]))
+    assert _outward(m)
+
+
+def test_stretched_models_keep_normals_at_right_angles():
+    nm = horde3d._normal_matrix([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+    n = [sum(nm[r][c] * v for c, v in enumerate((1, 1, 0))) for r in range(3)]
+    assert n[0] / n[1] == pytest.approx(0.5) and n[2] == 0  # the plane x + y = 0 becomes x/2 + y = 0
+    mirrored = horde3d._normal_matrix([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+    assert [mirrored[r][r] for r in range(3)] == [-1, 1, 1]
+
+
+def test_names_with_quotes_still_make_valid_collada(tmp_path):
+    meshes = read_glb(make_glb(tmp_path / "q.glb", nodes=[{"mesh": 0, "name": 'Big "Crate" <1> & co'}]))
+    root = ET.parse(write_dae(meshes, tmp_path / "q.dae")).getroot()
+    geo = root.find(".//{http://www.collada.org/2005/11/COLLADASchema}geometry")
+    assert geo.get("name") == 'Big "Crate" <1> & co'
+
+
+def test_textures_and_transparency_are_marked_as_not_checked(tmp_path):
+    def textured(g):
+        g["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+        g["materials"][0]["alphaMode"] = "MASK"
+    (m,) = read_glb(make_glb(tmp_path / "t.glb", json_patch=textured))
+    assert m.unchecked == ["texture", "transparency"]
+    (plain,) = read_glb(make_glb(tmp_path / "p.glb"))
+    assert plain.unchecked == []
+
+
+def test_a_relative_kit_path_still_works_from_the_scratch_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert Horde3DControl("kit").root == tmp_path / "kit"
+
+
+def test_each_model_gets_its_own_check_folder(tmp_path):
+    a, b = tmp_path / "a" / "crate.glb", tmp_path / "b" / "crate.glb"
+    names = {horde3d.check_folder(a), horde3d.check_folder(b), horde3d.check_folder(tmp_path / "selftest.glb"),
+             horde3d.check_folder(None)}
+    assert len(names) == 4 and horde3d.check_folder(a) == horde3d.check_folder(a)
+    assert horde3d.check_folder(a).startswith("crate-")
+
+
+def test_a_preview_is_only_published_after_the_kit_built():
+    import yaml
+    wf = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/insaneprime-updates.yml").read_text())
+    assert "horde3d-kit" in wf["jobs"]["publish-preview"]["needs"]
+
+
+@needs_kit
+@pytest.mark.parametrize("gl, glsl, fell_back", [("3.3", "330", False), ("4.3", "130", True)])
+def test_real_horde3d_falls_back_to_opengl2(tmp_path, monkeypatch, gl, glsl, fell_back):
+    """3.3: no OpenGL 4 window at all. 4.3 with old GLSL: the window opens but Horde3D's OpenGL 4 start-up fails,
+    so it is released and started again on OpenGL 2."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Mesa (Linux) can pretend to be an older OpenGL driver; other drivers can't")
+    monkeypatch.setenv("MESA_GL_VERSION_OVERRIDE", gl)
+    monkeypatch.setenv("MESA_GLSL_VERSION_OVERRIDE", glsl)
+    r = Horde3DControl(KIT, timeout_s=120).check_model(make_glb(tmp_path / "c.glb"), tmp_path / "work")
+    if r["no_gpu"]:
+        pytest.skip(r["why"])
+    assert r["device"] == "OpenGL2" and r["ok"] and r["errors"] == [], r
+    assert any("OpenGL 4 didn't start" in w for w in r["warnings"]) == fell_back
+
+
+@needs_kit
+def test_real_check_warns_that_textures_are_not_checked(tmp_path):
+    def textured(g):
+        g["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+    r = Horde3DControl(KIT, timeout_s=120).check_model(make_glb(tmp_path / "t.glb", json_patch=textured),
+                                                       tmp_path / "work")
+    if r["no_gpu"]:
+        pytest.skip(r["why"])
+    assert r["ok"] and any("texture aren't checked" in w for w in r["warnings"])

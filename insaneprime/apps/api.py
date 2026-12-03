@@ -14,7 +14,7 @@ from typing import Callable, Optional
 from insaneprime.apps.proc import run as run_app
 from insaneprime.apps.blender import BlenderControl, BlenderError
 from insaneprime.apps.godot import GodotControl, GodotError
-from insaneprime.apps.horde3d import Horde3DControl, Horde3DError, find_horde3d, install_kit
+from insaneprime.apps.horde3d import Horde3DControl, Horde3DError, check_folder, find_horde3d, install_kit
 from insaneprime.apps.locate import APPS, LABELS, find_app, find_project, inventory
 from insaneprime.apps.paint import KritaControl, MaterialMakerControl, PaintError
 
@@ -131,8 +131,7 @@ class StudioApps:
         glb = self.path(model) if model else None
         if glb is not None and (not glb.is_file() or glb.suffix.lower() != ".glb"):
             raise StudioError(f"{glb.name} isn't a .glb file here (export it from Blender first)")
-        name = re.sub(r"[^A-Za-z0-9_-]", "_", glb.stem if glb else "selftest")[:40]
-        work = paths.home() / "horde3d_checks" / name
+        work = paths.home() / "horde3d_checks" / check_folder(glb)
         shutil.rmtree(work, ignore_errors=True)
         ctl = self.horde3d()
         report = ctl.check_model(glb, work) if glb else ctl.self_test(work)

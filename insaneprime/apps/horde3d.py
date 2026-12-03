@@ -23,6 +23,7 @@ ENV = ("INSANEPRIME_HORDE3D", "JARVIS_HORDE3D")
 EXE = ".exe" if sys.platform == "win32" else ""
 SIZE_TOL = 0.01  # 1% of the model's largest side
 MAX_GLB = 256 * 1024 * 1024
+MAX_ELEMENTS = 4_000_000  # per accessor; elements never overlap, so the file size bounds them too
 COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 FORMATS = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
 
@@ -39,6 +40,7 @@ class Mesh:
     uvs: list = field(default_factory=list)
     indices: list = field(default_factory=list)  # triangles
     color: tuple = (0.8, 0.8, 0.8, 1.0)
+    unchecked: list = field(default_factory=list)  # material parts Horde3D doesn't draw here (texture, transparency)
 
 
 def default_root(home: Optional[Path] = None) -> Path:
@@ -85,6 +87,8 @@ def _accessor(gltf: dict, binary: bytes, index: int) -> list:
     size = struct.calcsize(fmt)
     stride = view.get("byteStride") or size * n
     start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    if not isinstance(stride, int) or stride < size * n or count > MAX_ELEMENTS:
+        raise Horde3DError(f"the model's accessor {index} has a bad stride or too many elements")
     if count < 0 or start + stride * max(count - 1, 0) + size * n > len(binary):
         raise Horde3DError(f"the model's accessor {index} runs past the end of its data")
     out = [struct.unpack_from(f"<{n}{fmt}", binary, start + i * stride) for i in range(count)]
@@ -147,8 +151,9 @@ def _mesh(gltf: dict, binary: bytes, index: int, world: list, name: str) -> list
         m = Mesh(name=f"{name}_{k}" if k else name)
         m.positions = [tuple(sum(world[r][c] * v[c] for c in range(3)) + world[r][3] for r in range(3)) for v in pos]
         if "NORMAL" in a:
+            nm = _normal_matrix(world)
             for v in _accessor(gltf, binary, a["NORMAL"]):
-                n = [sum(world[r][c] * v[c] for c in range(3)) for r in range(3)]
+                n = [sum(nm[r][c] * v[c] for c in range(3)) for r in range(3)]
                 ln = math.sqrt(sum(x * x for x in n)) or 1.0
                 m.normals.append(tuple(x / ln for x in n))
         if "TEXCOORD_0" in a:
@@ -156,6 +161,8 @@ def _mesh(gltf: dict, binary: bytes, index: int, world: list, name: str) -> list
         idx = [t[0] for t in _accessor(gltf, binary, prim["indices"])] if "indices" in prim else list(range(len(pos)))
         if len(idx) % 3 or any(i >= len(pos) for i in idx):
             raise Horde3DError(f"mesh {m.name} has broken triangles")
+        if _det3(world) < 0:  # a mirroring transform turns the triangles inside out
+            idx = [i for t in range(0, len(idx), 3) for i in (idx[t], idx[t + 2], idx[t + 1])]
         m.indices = idx
         if not m.normals:
             _flat_normals(m)
@@ -164,8 +171,25 @@ def _mesh(gltf: dict, binary: bytes, index: int, world: list, name: str) -> list
             f = mats[prim["material"]].get("pbrMetallicRoughness", {}).get("baseColorFactor")
             if f and len(f) == 4:
                 m.color = tuple(float(x) for x in f)
+            mt = mats[prim["material"]]
+            m.unchecked = [w for w, on in (("texture", "baseColorTexture" in mt.get("pbrMetallicRoughness", {})),
+                                           ("transparency", mt.get("alphaMode", "OPAQUE") != "OPAQUE")) if on]
         out.append(m)
     return out
+
+
+def _det3(m: list) -> float:
+    return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+
+
+def _normal_matrix(m: list) -> list:
+    """The inverse transpose of the 3 x 3 part (up to scale, which normalising removes), so a stretched model keeps
+    normals at right angles to its faces."""
+    cof = [[m[(r + 1) % 3][(c + 1) % 3] * m[(r + 2) % 3][(c + 2) % 3]
+            - m[(r + 1) % 3][(c + 2) % 3] * m[(r + 2) % 3][(c + 1) % 3] for c in range(3)] for r in range(3)]
+    sign = -1.0 if _det3(m) < 0 else 1.0
+    return [[sign * cof[r][c] for c in range(3)] for r in range(3)]
 
 
 def _flat_normals(m: Mesh) -> None:
@@ -189,6 +213,10 @@ def _flat_normals(m: Mesh) -> None:
 def bounds(meshes: list[Mesh]) -> tuple[list, list]:
     pts = [v for m in meshes for v in m.positions]
     return [min(v[i] for v in pts) for i in range(3)], [max(v[i] for v in pts) for i in range(3)]
+
+
+def _attr(text: str) -> str:
+    return escape(text, {'"': "&quot;"})
 
 
 # ---- COLLADA for Horde3D's converter --------------------------------------------------------------------------------
@@ -216,7 +244,7 @@ def write_dae(meshes: list[Mesh], path: Path) -> Path:
                            f'</float_array><technique_common><accessor source="#{g}-ta" count="{len(m.uvs)}" '
                            'stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor>'
                            '</technique_common></source>')
-        geo.append(f'<geometry id="{g}" name="{escape(m.name)}"><mesh>{"".join(sources)}<vertices id="{g}-v">'
+        geo.append(f'<geometry id="{g}" name="{_attr(m.name)}"><mesh>{"".join(sources)}<vertices id="{g}-v">'
                    f'<input semantic="POSITION" source="#{g}-p"/></vertices><triangles material="m{i}" '
                    f'count="{len(m.indices) // 3}">{"".join(inputs)}<p>{" ".join(map(str, m.indices))}</p>'
                    '</triangles></mesh></geometry>')
@@ -224,7 +252,7 @@ def write_dae(meshes: list[Mesh], path: Path) -> Path:
         fx.append(f'<effect id="e{i}"><profile_COMMON><technique sid="t"><phong><diffuse><color>{c}</color></diffuse>'
                   '</phong></technique></profile_COMMON></effect>')
         mat.append(f'<material id="m{i}" name="m{i}"><instance_effect url="#e{i}"/></material>')
-        nodes.append(f'<node id="n{i}" name="{escape(re.sub(r"[^A-Za-z0-9_]", "_", m.name))}"><instance_geometry '
+        nodes.append(f'<node id="n{i}" name="{_attr(re.sub(r"[^A-Za-z0-9_]", "_", m.name))}"><instance_geometry '
                      f'url="#{g}"><bind_material><technique_common><instance_material symbol="m{i}" target="#m{i}"/>'
                      '</technique_common></bind_material></instance_geometry></node>')
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,10 +294,19 @@ def box_glb(path: str | Path, size=(2.0, 4.0, 1.0), color=(0.8, 0.3, 0.1, 1.0)) 
     return out
 
 
+def check_folder(glb: Optional[Path]) -> str:
+    """The folder name for one model's check: its name plus a hash of its full path, so two crate.glb files in
+    different folders (or a model called selftest.glb) never replace each other's screenshot."""
+    if glb is None:
+        return "selftest"
+    tag = hashlib.sha256(str(Path(glb).resolve()).encode("utf-8")).hexdigest()[:8]
+    return f"{re.sub(r'[^A-Za-z0-9_-]', '_', Path(glb).stem)[:40]}-{tag}"
+
+
 # ---- the checker ----------------------------------------------------------------------------------------------------
 class Horde3DControl:
     def __init__(self, root: Optional[str], timeout_s: int = 300):
-        self.root = Path(root) if root else None
+        self.root = Path(root).resolve() if root else None
         self.timeout_s = timeout_s
 
     def _kit(self) -> Path:
@@ -307,6 +344,11 @@ class Horde3DControl:
         report.update(expected_size=[round(x, 4) for x in expected], size_ok=size_ok, meshes=len(meshes),
                       triangles=sum(len(m.indices) // 3 for m in meshes), exit=r.returncode,
                       no_gpu=r.returncode == 2)
+        unchecked = sorted({w for m in meshes for w in m.unchecked})
+        if unchecked:
+            report.setdefault("warnings", []).append(f"Horde3D draws the model in its plain colours: its "
+                                                     f"{' and '.join(unchecked)} aren't checked here (Godot checks "
+                                                     "them)")
         report["ok"] = bool(report.get("ok")) and size_ok
         if report.get("ok") is False and not size_ok and report.get("why") == "loaded and drew":
             report["why"] = f"Horde3D's size {got} differs from the model's {report['expected_size']}"
