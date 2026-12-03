@@ -43,6 +43,13 @@ scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/packa
   copied only from PERMISSIVE licences, with the licence in `third_party/` and a line in `THIRD_PARTY_NOTICES.md`;
   other projects give ideas only. Tests run with no keys or tokens in their environment. Needs the
   `GEMINI_API_KEY` repository secret. History: `.rsi/history.jsonl`; reports are run artifacts. Tests: tests/test_rsi.py.
+- **Suggestions tab** (`insaneprime/suggestions.py`, `ui/suggestions_panel.py`, control calls `suggest` and
+  `suggestions`): the author's ideas for InsanePrime itself, kept in `suggestions.json` in the InsanePrime home and
+  filed as issues labelled `rsi` signed in with Git Credential Manager's GitHub login (never stored by InsanePrime;
+  "Sign in to GitHub" opens GCM's window). The RSI builds them oldest first; its "Fixes #N" commit closes the issue,
+  which the tab shows as built and shipped. Offline or signed out, they wait and are sent by the next sync (on show,
+  after a new one, every 10 minutes). A hidden marker with the suggestion's id stops a resend from filing it twice.
+  Tests: tests/test_suggestions.py (fake GitHub; conftest blocks the real one).
 - **Automatic updates** (`insaneprime/updater.py`, `insaneprime/launcher.py`): an installed copy (app folder with
   version.json and `launcher.pyw` beside it) checks 2 minutes after start and every 4 hours (setting `auto_update`,
   default on, the checkbox in the Updates tab), downloads the preview package, checks its SHA-256, unpacks it to `app.next.tmp`, installs changed

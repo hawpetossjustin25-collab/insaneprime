@@ -1,0 +1,249 @@
+"""The Suggestions tab's mailbox. What the author types there becomes work for InsanePrime's self-improver (RSI) on
+GitHub: each suggestion is filed as an issue labelled `rsi` in the InsanePrime repository, signed in as the author
+(the RSI only takes `rsi` issues written by the repository's owner), and the self-improver builds it, runs the full
+suite and ships it as an automatic update. Its commit says "Fixes #N", so GitHub closes the issue when it ships.
+
+Suggestions are kept in %LOCALAPPDATA%\\InsanePrime\\suggestions.json first, so one typed while offline or signed out
+is sent on the next sync. Each issue carries a hidden marker with the suggestion's id: a sync that sent it but
+crashed before saving finds it again instead of filing it twice. The GitHub sign-in is Git Credential Manager's (the
+same one `git` uses); InsanePrime never stores the token."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Callable, Optional
+
+from insaneprime import updates
+from insaneprime.workspace import InsanePrimeError, replace_file
+
+REPO = updates.REPO
+API = updates.API
+LABEL = "rsi"
+FILE = "suggestions.json"
+MAX_CHARS = 4000  # the RSI reads at most this much of an issue
+TITLE_CHARS = 80
+TIMEOUT_S = 20
+SIGN_IN_TIMEOUT_S = 600
+MARK = "insaneprime-suggestion:"
+MARK_RE = re.compile(r"<!-- insaneprime-suggestion:([0-9a-f]{12}) -->")
+
+UNSENT, SENT, DONE, CLOSED = "unsent", "sent", "done", "closed"
+STATE_WORDS = {UNSENT: "Waiting to send", SENT: "Sent: waiting for the self-improver", DONE: "Built and shipped",
+               CLOSED: "Closed without a change"}
+
+Http = Callable[[str, str, Optional[dict], dict], tuple[int, object]]  # method, url, json body, headers
+_lock = threading.Lock()
+
+
+def http(method: str, url: str, body: Optional[dict], headers: dict) -> tuple[int, object]:
+    import requests
+    resp = requests.request(method, url, json=body, headers=headers, timeout=TIMEOUT_S)
+    try:
+        return resp.status_code, resp.json() if resp.content else {}
+    except ValueError:
+        return resp.status_code, {}
+
+
+def git_token(interactive: bool = False, run: Callable = subprocess.run) -> Optional[str]:
+    """Justin's GitHub token from Git Credential Manager. Not interactive (the background sync) never opens a window;
+    interactive opens GCM's sign-in and keeps the token GCM gets."""
+    if os.environ.get("INSANEPRIME_GITHUB_TOKEN"):
+        return os.environ["INSANEPRIME_GITHUB_TOKEN"]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "always" if interactive else "never"}
+    ask = "protocol=https\nhost=github.com\n\n"
+    try:
+        out = run(["git", "credential", "fill"], input=ask, capture_output=True, text=True, env=env,
+                  timeout=SIGN_IN_TIMEOUT_S if interactive else 30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    fields = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    token = fields.get("password", "").strip()
+    if token and interactive:
+        try:  # tell GCM the sign-in worked so it keeps it for the background syncs
+            run(["git", "credential", "approve"], input=out.stdout + "\n", capture_output=True, text=True, env=env,
+                timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return token or None
+
+
+class SuggestionBox:
+    def __init__(self, home: Path, repo: str = REPO, http: Optional[Http] = None,
+                 token: Optional[Callable[..., Optional[str]]] = None, now: Callable[[], float] = time.time,
+                 commit: Optional[Callable[[], Optional[str]]] = None):
+        self.path = Path(home) / FILE
+        self.repo = repo
+        self._http = http
+        self._token = token
+        self.now = now
+        self.commit = commit or (lambda: None)
+        self._sync = threading.Lock()
+
+    # ---- the local list
+    def _load(self) -> list[dict]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        items = data.get("suggestions") if isinstance(data, dict) else None
+        return [i for i in items or [] if isinstance(i, dict) and isinstance(i.get("id"), str)
+                and isinstance(i.get("text"), str) and i.get("state") in STATE_WORDS]
+
+    def _save(self, items: list[dict]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f"{FILE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps({"schemaVersion": 1, "suggestions": items}, indent=2) + "\n", encoding="utf-8")
+        replace_file(tmp, self.path)
+
+    def _update(self, sid: str, **changes) -> None:
+        with _lock:
+            items = self._load()
+            for i in items:
+                if i["id"] == sid:
+                    i.update(changes)
+            self._save(items)
+
+    def items(self) -> list[dict]:
+        """Newest first, each with `words`: its state in plain words."""
+        with _lock:
+            items = self._load()
+        return [{**i, "words": STATE_WORDS[i["state"]]} for i in reversed(items)]
+
+    def add(self, text: str) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise InsanePrimeError("Write the suggestion first.")
+        if len(text) > MAX_CHARS:
+            raise InsanePrimeError(f"That's {len(text)} characters; a suggestion can be up to {MAX_CHARS}. "
+                                   "Split it into a few.")
+        item = {"id": uuid.uuid4().hex[:12], "text": text, "created": int(self.now()), "state": UNSENT,
+                "issue": None, "url": None, "error": ""}
+        with _lock:
+            items = self._load()
+            items.append(item)
+            self._save(items)
+        return {**item, "words": STATE_WORDS[UNSENT]}
+
+    def remove(self, sid: str) -> dict:
+        """Take back a suggestion that hasn't been sent yet."""
+        with _lock:
+            items = self._load()
+            hit = next((i for i in items if i["id"] == sid), None)
+            if hit is None:
+                raise InsanePrimeError("That suggestion isn't on the list.")
+            if hit["state"] != UNSENT:
+                raise InsanePrimeError("It was already sent to the self-improver, so it can't be taken back here.")
+            self._save([i for i in items if i["id"] != sid])
+        return {"ok": True, "removed": sid}
+
+    # ---- GitHub
+    def _call(self, method: str, path: str, token: str, body: Optional[dict] = None) -> tuple[int, object]:
+        send = self._http or http
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "InsanePrime"}
+        try:
+            return send(method, f"{API}/repos/{self.repo}{path}", body, headers)
+        except Exception as exc:  # no internet, DNS, timeouts: the suggestion waits for the next sync
+            raise OSError(f"couldn't reach GitHub ({exc.__class__.__name__})") from exc
+
+    def _ensure_label(self, token: str) -> None:
+        status, _ = self._call("GET", f"/labels/{LABEL}", token)
+        if status == 404:
+            status, body = self._call("POST", "/labels", token, {"name": LABEL, "color": "5319e7",
+                                                                 "description": "Work for the self-improver (RSI)"})
+            if status not in (201, 422):  # 422: someone made it meanwhile
+                raise OSError(_why("make the rsi label", status, body))
+        elif status != 200:
+            raise OSError(_why("read the rsi label", status, {}))
+
+    def _filed(self, token: str) -> dict[str, dict]:
+        """Issues this program filed already, by suggestion id (from the hidden marker)."""
+        status, body = self._call("GET", f"/issues?labels={LABEL}&state=all&per_page=100", token)
+        if status != 200 or not isinstance(body, list):
+            raise OSError(_why("list the suggestions on GitHub", status, body))
+        out = {}
+        for issue in body:
+            m = MARK_RE.search((issue.get("body") or "") if isinstance(issue, dict) else "")
+            if m and "pull_request" not in issue:
+                out[m.group(1)] = issue
+        return out
+
+    def _body(self, item: dict) -> str:
+        commit = self.commit()
+        made = f" (installed version {commit[:12]})" if commit else ""
+        return (f"{item['text']}\n\n---\nSent from the Suggestions tab of InsanePrime Game Studio{made}.\n"
+                f"<!-- {MARK}{item['id']} -->")
+
+    def sync(self, interactive: bool = False) -> dict:
+        """Send what's waiting and read back what the self-improver did. Never raises for GitHub or network
+        trouble: the reason is kept on the suggestions and returned."""
+        if not self._sync.acquire(blocking=False):
+            return {"ok": False, "busy": True, "why": "A sync is already running."}
+        try:
+            return self._sync_now(interactive)
+        finally:
+            self._sync.release()
+
+    def _sync_now(self, interactive: bool) -> dict:
+        get = self._token or git_token
+        token = get(interactive)
+        items = self.items()
+        if not token:
+            why = "Not signed in to GitHub yet. Click Sign in to GitHub."
+            for i in items:
+                if i["state"] == UNSENT:
+                    self._update(i["id"], error=why)
+            return {"ok": False, "signed_in": False, "why": why, "sent": 0, "items": self.items()}
+        sent = finished = 0
+        try:
+            if any(i["state"] == UNSENT for i in items):
+                self._ensure_label(token)
+            filed = self._filed(token) if items else {}
+            for item in reversed(items):  # oldest first, so GitHub's order matches the author's
+                issue = filed.get(item["id"])
+                if item["state"] == UNSENT and issue is None:
+                    title = item["text"].splitlines()[0].strip()
+                    title = title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS - 3].rstrip() + "..."
+                    status, body = self._call("POST", "/issues", token, {"title": f"Suggestion: {title}",
+                                                                         "body": self._body(item), "labels": [LABEL]})
+                    if status != 201 or not isinstance(body, dict):
+                        raise OSError(_why("send the suggestion", status, body))
+                    issue = body
+                    sent += 1
+                elif issue is None and item.get("issue"):
+                    status, body = self._call("GET", f"/issues/{int(item['issue'])}", token)
+                    issue = body if status == 200 and isinstance(body, dict) else None
+                if issue is None:
+                    continue
+                state = _state(issue)
+                if state in (DONE, CLOSED) and item["state"] not in (DONE, CLOSED):
+                    finished += 1
+                self._update(item["id"], state=state, issue=issue.get("number"), url=issue.get("html_url"),
+                             error="")
+        except OSError as exc:
+            for i in self.items():
+                if i["state"] == UNSENT:
+                    self._update(i["id"], error=str(exc))
+            return {"ok": False, "signed_in": True, "why": str(exc), "sent": sent, "items": self.items()}
+        return {"ok": True, "signed_in": True, "sent": sent, "finished": finished, "items": self.items()}
+
+
+def _state(issue: dict) -> str:
+    if issue.get("state") != "closed":
+        return SENT
+    return DONE if issue.get("state_reason") in (None, "completed") else CLOSED
+
+
+def _why(what: str, status: int, body: object) -> str:
+    msg = body.get("message", "") if isinstance(body, dict) else ""
+    if status in (401, 403):
+        return f"GitHub refused to {what} ({status}): sign in to GitHub again. {msg}".strip()
+    return f"Couldn't {what}: GitHub answered {status}. {msg}".strip()

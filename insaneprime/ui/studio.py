@@ -1,6 +1,6 @@
 """InsanePrime's studio window: make or open a 3D game, open and run it in Godot 4.8, open its art in Blender, Krita
 and Material Maker, play-test it, ask Jarvis to write a design document, review proposed changes, tell Jarvis what
-to do next (a queue he works through and resumes), check for preview updates, and see what happened. Everything slow (Godot checks, reading
+to do next (a queue he works through and resumes), check for preview updates, send suggestions to the self-improver on GitHub, and see what happened. Everything slow (Godot checks, reading
 the game) runs on a worker thread; the window never waits for an app."""
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QF
                              QSplitter, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from insaneprime import drafts, plan, playtest, updates, work
+from insaneprime.suggestions import SuggestionBox
 from insaneprime.workspace import PROJECT_FILE, InsanePrimeError, StudioHub
 from insaneprime.apps.locate import APPS, LABELS
+from insaneprime.ui.suggestions_panel import SuggestionsPanel
 from insaneprime.ui.tell_panel import TellPanel
 
 log = logging.getLogger(__name__)
@@ -87,7 +89,8 @@ class AskJarvisDialog(QDialog):
 class InsanePrimeTab(QWidget):
     told = pyqtSignal(str)  # a note for Jarvis's chat: the author told him something in the Tell Jarvis panel
 
-    def __init__(self, hub: StudioHub, parent=None, ask: Optional[Callable[[str, str], bool]] = None, link=None):
+    def __init__(self, hub: StudioHub, parent=None, ask: Optional[Callable[[str, str], bool]] = None, link=None,
+                 suggestions: Optional[SuggestionBox] = None):
         super().__init__(parent)
         self.hub = hub
         self.link = link  # JarvisLink: Jarvis Book Writer's help, when it's running
@@ -182,6 +185,8 @@ class InsanePrimeTab(QWidget):
         self.panels.addTab(self.output, "Game output")
         self.panels.addTab(self._tell_panel(), "Tell Jarvis")
         self.panels.addTab(self._updates_panel(), "Updates")
+        self.suggestions = SuggestionsPanel(suggestions or SuggestionBox(hub.home, commit=hub.installed_commit))
+        self.panels.addTab(self.suggestions, "Suggestions")
         rl.addWidget(self.panels, 1)
         split.addWidget(right)
         split.setSizes([300, 800])
@@ -600,6 +605,7 @@ class InsanePrimeTab(QWidget):
     def shutdown(self) -> None:
         self._closed = True
         self._timer.stop()
+        self.suggestions.shutdown()
 
 
 def report_html(r: dict) -> str:

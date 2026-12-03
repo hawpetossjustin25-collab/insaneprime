@@ -21,6 +21,7 @@ from typing import Callable, Optional
 
 from insaneprime import drafts, plan, playtest, work
 from insaneprime.paths import home as default_home, installed_commit, private_file
+from insaneprime.suggestions import SuggestionBox
 from insaneprime.workspace import GameProject, InsanePrimeError, StudioHub, log_activity
 
 log = logging.getLogger(__name__)
@@ -34,8 +35,10 @@ class Controller:
     """Every action Jarvis may ask of InsanePrime. `show(folder)` brings the window up on a game (the window
     connects it through a Qt signal, so it is safe from the server's threads)."""
 
-    def __init__(self, hub: StudioHub, link=None, show: Optional[Callable[[Optional[str]], None]] = None):
+    def __init__(self, hub: StudioHub, link=None, show: Optional[Callable[[Optional[str]], None]] = None,
+                 suggestions: Optional[SuggestionBox] = None):
         self.hub, self.link = hub, link
+        self.box = suggestions or SuggestionBox(hub.home, commit=hub.installed_commit)
         self.show = show or (lambda folder: None)
         self.calls: dict[str, tuple[Callable, tuple[str, ...], str]] = {
             "status": (self.status, (), READ),
@@ -50,6 +53,8 @@ class Controller:
             "run_output": (lambda game="", lines=40: self.hub.run_output(self._g(game), int(lines)), ("game", "lines"),
                            READ),
             "show": (self.show_game, ("game",), READ),
+            "suggestions": (lambda: {"suggestions": self.box.items()}, (), READ),
+            "suggest": (self.suggest, ("text",), CHANGE),
             "new_game": (self.new_game, ("name", "idea", "folder"), CHANGE),
             "tell": (self.tell, ("game", "kind", "text", "title", "priority"), CHANGE),
             "propose_change": (lambda file, content, summary="", game="":
@@ -97,6 +102,14 @@ class Controller:
         self.show(str(p.root))
         return {"ok": True, **p.summary()}
 
+    def suggest(self, text: str) -> dict:
+        """A suggestion for InsanePrime itself, sent to the self-improver on GitHub (kept and sent later if offline)."""
+        item = self.box.add(text)
+        synced = self.box.sync()
+        mine = next((i for i in synced.get("items", []) if i["id"] == item["id"]), item)
+        return {"ok": True, "suggestion": mine, "sent": mine["state"] != "unsent",
+                "why": "" if synced.get("ok") else synced.get("why", "")}
+
     def tell(self, text: str, kind: str = "task", title: str = "", priority: str = "normal", game: str = "") -> dict:
         return work.enqueue(self._g(game), kind, text, title, priority)
 
@@ -116,7 +129,7 @@ class Controller:
             return {"ok": False, "error": str(exc)}
         if level != READ:
             try:
-                p = self._g(args.get("game", "")) if name != "new_game" else None
+                p = self._g(args.get("game", "")) if name not in ("new_game", "suggest") else None
                 if p is not None:
                     log_activity(p.root, f"jarvis_{name}", True, "by Jarvis")
             except InsanePrimeError:

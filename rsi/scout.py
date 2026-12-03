@@ -132,9 +132,9 @@ class Scout:
 
     def owner_issues(self, repo: str) -> list[dict]:
         """Open issues labelled `rsi` written by the owner or a collaborator (anyone can file issues on a public repo,
-        so nobody else's text becomes an instruction)."""
+        so nobody else's text becomes an instruction), oldest first: suggestions are built in the order they were sent."""
         try:
-            items = self._json(f"{API}/repos/{repo}/issues?labels=rsi&state=open&per_page=20")
+            items = self._json(f"{API}/repos/{repo}/issues?labels=rsi&state=open&sort=created&direction=asc&per_page=20")
         except (OSError, ValueError):
             return []
         return [{"number": i["number"], "title": i.get("title", ""), "body": (i.get("body") or "")[:4000]}

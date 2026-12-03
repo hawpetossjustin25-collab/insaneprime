@@ -265,6 +265,8 @@ def test_scout_skips_own_repos_forks_and_unchanged_finds_and_only_owners_issues_
 
     def get(url, headers):
         assert "Authorization" in headers
+        if "/issues" in url:
+            assert "sort=created&direction=asc" in url  # suggestions are built in the order they were sent
         return 200, json.dumps(issues if "/issues" in url else items).encode()
     s = scout.Scout("tok", get=get, own="me/insaneprime", now=lambda: 1_800_000_000)
     found = s.search(["godot"], {"x/seen": "2026-11-01T00:00:00Z"})
