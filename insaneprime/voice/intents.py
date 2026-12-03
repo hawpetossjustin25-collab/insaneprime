@@ -65,6 +65,17 @@ def _after(text: str, word: str) -> int:
     return m.end() if m else 0
 
 
+def after_yes(text: str) -> str:
+    """"okay, add a task: open Blender" -> "add a task: open Blender" (the new request after a yes word, or "")."""
+    t = clean(text).lower().replace(",", "")
+    t = re.sub(r"\b(jarvis|please)\b", "", t).strip()
+    for y in sorted(YES, key=len, reverse=True):
+        if t.startswith(y + " "):
+            rest = clean(text[_after(text, y):])
+            return rest if match(rest) is not None else ""
+    return ""
+
+
 def after_no(text: str) -> str:
     """"wait, open Blender instead" -> "open Blender instead": a new command said right after a no ("" if none).
     The command keeps its own wording and punctuation."""

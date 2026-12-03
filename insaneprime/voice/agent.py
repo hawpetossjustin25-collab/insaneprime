@@ -112,6 +112,7 @@ class VoiceAgent:
                     instead = intents.after_no(heard) if yes is False else ""
                     if yes is not None and not instead:
                         return self._decide(heard, yes)
+                    instead = instead or (intents.after_yes(heard) if yes is None else "")
                     if instead:  # "wait, open Blender instead": the old request is dropped, the new one is asked
                         heard = instead
                     self.pending = None

@@ -830,3 +830,10 @@ def test_keep_listening_asks_for_jarvis_yes(qapp, hub, game):
     wait_qt(qapp, lambda: panel.yes_btn.isEnabled())
     assert "Jarvis, yes" in panel.status.text()
     panel.shutdown()
+
+
+def test_okay_plus_a_new_task_adds_that_task(hub, game, started):
+    a = agent_for(hub)
+    a.handle("run my game")
+    out = a.handle("okay, add a task: open Blender")
+    assert started == [] and out["waiting"] == ['add this to Zombie Mall\'s Tell Jarvis list: "open Blender"']
