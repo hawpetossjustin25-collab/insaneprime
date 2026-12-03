@@ -361,3 +361,23 @@ def test_a_trial_is_still_confirmed_when_automatic_updates_are_off(qapp, tmp_pat
         assert launcher.read_state(i.root)["state"] == "ok"
     finally:
         win.shutdown()
+
+
+def test_the_checkbox_and_a_finishing_round_can_throw_the_update_away_at_the_same_time(tmp_path):
+    import threading
+    i = _staged(tmp_path)
+    go, results, errors = threading.Barrier(8), [], []
+
+    def discard():
+        go.wait()
+        try:
+            results.append(launcher.discard_staged(i.root))
+        except Exception as exc:  # noqa: BLE001 - the test is that nothing raises
+            errors.append(exc)
+    threads = [threading.Thread(target=discard) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors and results.count(True) == 1
+    assert launcher.read_state(i.root)["state"] == "discarded" and not list(i.root.glob("*.tmp"))

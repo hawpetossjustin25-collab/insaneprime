@@ -10,7 +10,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -18,6 +20,7 @@ STATE = "update-state.json"
 TRIAL_STARTS = 2
 SELF_CHECK_S = 180
 LOG = "launcher.log"
+_discard_lock = threading.Lock()
 
 Run = Callable[[list, Path, int], int]  # command, cwd, timeout -> exit code
 
@@ -32,7 +35,7 @@ def read_state(root: Path) -> dict:
 
 def write_state(root: Path, state: dict) -> None:
     p = Path(root) / STATE
-    tmp = p.with_name(f"{STATE}.{os.getpid()}.tmp")
+    tmp = p.with_name(f"{STATE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")  # unique: two threads may write
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
     os.replace(tmp, p)
 
@@ -102,11 +105,12 @@ def _staged_commit(nxt: Path) -> Optional[str]:
 def discard_staged(root: Path) -> bool:
     """Automatic updates were switched off: the waiting update is thrown away instead of going in at next start."""
     root = Path(root)
-    state = read_state(root)
-    if state.get("state") != "staged":
-        return False
-    shutil.rmtree(root / "app.next", ignore_errors=True)
-    write_state(root, {**state, "state": "discarded", "at": int(time.time())})
+    with _discard_lock:  # the checkbox and a finishing update round can both get here
+        state = read_state(root)
+        if state.get("state") != "staged":
+            return False
+        shutil.rmtree(root / "app.next", ignore_errors=True)
+        write_state(root, {**state, "state": "discarded", "at": int(time.time())})
     note(root, f"threw away the waiting update {str(state.get('commit'))[:12]}: automatic updates are off")
     return True
 
