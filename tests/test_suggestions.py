@@ -159,15 +159,33 @@ def test_an_expired_sign_in_is_explained_and_nothing_is_lost(tmp_path, gh):
 
 
 def test_a_dead_login_is_dropped_from_gcm_but_an_environment_token_is_left_alone(monkeypatch):
+    got = FakeGit(out="protocol=https\nhost=github.com\nusername=me\npassword=gho_dead\n")
+    assert git_token(run=got) == "gho_dead"
     run = FakeGit()
     suggestions.forget_token("gho_dead", run=run)
     [(cmd, kw)] = run.calls
-    assert cmd == ["git", "credential", "reject"] and "password=gho_dead" in kw["input"]
+    assert cmd == ["git", "credential", "reject"] and "username=me\npassword=gho_dead" in kw["input"]
     assert kw["env"]["GCM_INTERACTIVE"] == "never"
+    unknown = FakeGit()  # a token with no known username: GCM could match another account, so nothing is erased
+    suggestions.forget_token("gho_who", run=unknown)
+    assert unknown.calls == []
     monkeypatch.setenv("INSANEPRIME_GITHUB_TOKEN", "env-token")
     run2 = FakeGit()
     suggestions.forget_token("env-token", run=run2)
     assert run2.calls == []
+
+
+def test_a_403_from_github_keeps_the_login(tmp_path):
+    forgotten = []
+
+    def limited(method, url, body, headers):
+        return 403, {"message": "API rate limit exceeded"}
+    box = SuggestionBox(tmp_path / "home", repo=REPO, http=limited, token=lambda interactive=False: "tok",
+                        forget=forgotten.append)
+    box.add("Add birds")
+    r = box.sync()
+    assert not r["ok"] and r["signed_in"] and "too many requests" in r["why"] and forgotten == []
+    assert box.items()[0]["state"] == UNSENT
 
 
 def test_without_git_installed_the_tab_says_what_to_install(tmp_path, gh, monkeypatch):

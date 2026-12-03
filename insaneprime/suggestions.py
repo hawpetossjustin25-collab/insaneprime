@@ -45,6 +45,9 @@ _lock = threading.Lock()
 _sync_locks: dict[str, threading.Lock] = {}  # one per list file: the tab and Jarvis's control calls share it
 
 
+_logins: dict[str, str] = {}  # token -> the GitHub username GCM gave it, so a dead login is forgotten by name
+
+
 class SignedOut(OSError):
     """GitHub refused the saved login (expired or revoked)."""
 
@@ -79,6 +82,9 @@ def git_token(interactive: bool = False, run: Callable = subprocess.run) -> Opti
         return None
     fields = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
     token = fields.get("password", "").strip()
+    if token and fields.get("username"):
+        with _lock:
+            _logins[token] = fields["username"].strip()
     if token and interactive:
         try:  # tell GCM the sign-in worked so it keeps it for the background syncs
             run(["git", "credential", "approve"], input=out.stdout + "\n", capture_output=True, text=True, env=env,
@@ -90,11 +96,13 @@ def git_token(interactive: bool = False, run: Callable = subprocess.run) -> Opti
 
 def forget_token(token: str, run: Callable = subprocess.run) -> None:
     """Tell GCM a saved login no longer works, so the next Sign in to GitHub asks GitHub again."""
-    if not token or token == os.environ.get("INSANEPRIME_GITHUB_TOKEN"):
-        return
+    with _lock:
+        user = _logins.pop(token, None) if token else None
+    if not user or token == os.environ.get("INSANEPRIME_GITHUB_TOKEN"):
+        return  # without the username GCM could erase a different account's login
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     try:
-        run(["git", "credential", "reject"], input=f"protocol=https\nhost=github.com\npassword={token}\n\n",
+        run(["git", "credential", "reject"], input=f"protocol=https\nhost=github.com\nusername={user}\npassword={token}\n\n",
             capture_output=True, text=True, env=env, timeout=30)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -298,11 +306,15 @@ def _state(issue: dict) -> str:
 
 
 def _error(what: str, status: int, body: object) -> OSError:
-    return (SignedOut if status in (401, 403) else OSError)(_why(what, status, body))
+    # Only 401 means the login is dead; a 403 is also how GitHub says "rate limited" or "no access to this repo".
+    return (SignedOut if status == 401 else OSError)(_why(what, status, body))
 
 
 def _why(what: str, status: int, body: object) -> str:
     msg = body.get("message", "") if isinstance(body, dict) else ""
-    if status in (401, 403):
+    if status == 401:
         return f"GitHub refused to {what} ({status}): sign in to GitHub again. {msg}".strip()
+    if status == 403:
+        return f"GitHub refused to {what} (403), maybe for a while (too many requests). It's tried again later. " \
+               f"{msg}".strip()
     return f"Couldn't {what}: GitHub answered {status}. {msg}".strip()
