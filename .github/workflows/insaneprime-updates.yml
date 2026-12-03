@@ -120,7 +120,7 @@ jobs:
 
   publish-preview:
     name: Publish the preview release
-    needs: [already-released, verify]
+    needs: [already-released, verify, horde3d-kit]
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
