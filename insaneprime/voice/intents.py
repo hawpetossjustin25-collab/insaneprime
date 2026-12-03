@@ -44,14 +44,25 @@ def answer(text: str) -> Optional[bool]:
         return False
     if t in YES:
         return True
-    if any(t.startswith(y + " ") for y in YES):
-        return not _NEGATED.search(t)  # "okay, don't do it" is a no
+    for y in sorted(YES, key=len, reverse=True):
+        if t.startswith(y + " "):
+            if _NEGATED.search(t):  # "okay, don't do it" is a no
+                return False
+            return None if match(clean(text[_after(text, y):])) else True  # "okay, open Blender instead": new request
+
     return None
 
 
 # Words that put a request on hold; "don't" or "stop" before a command negate it instead, so they never start one.
 _HOLD = re.compile(r"^(?:(?:hey |ok |okay )?jarvis\b[\s,.:!]*)?(?:please[\s,]+)?"
                    r"(?:wait|hold on|hang on|no|nope|not now|not yet|actually)\b[\s,.:;!-]*(?:please[\s,]+)?", re.I)
+
+
+def _after(text: str, word: str) -> int:
+    """Where the rest of text begins after its leading yes word (punctuation and "jarvis"/"please" skipped)."""
+    m = re.match(r"^\W*(?:(?:hey |ok |okay )?jarvis\W+)?(?:please\W+)?" + re.escape(word).replace("\\ ", r"\W+")
+                 + r"\W*", text, re.I)
+    return m.end() if m else 0
 
 
 def after_no(text: str) -> str:
@@ -110,6 +121,10 @@ def match(text: str) -> Optional[list[dict]]:
     m = re.match(r"^(?:suggest|suggestion|send (?:a |this )?suggestion)[:,]? (.+)$", t, re.I)
     if m:
         return [_call("suggest", text=m.group(1))]
+    m = re.match(r"^(?:write|draft|make) (?:the |a |my )?(?:design )?(" + "|".join(DESIGN_DOCS) + r")"
+                 r"(?: doc(?:ument)?)?\b(.*)$", t, re.I)
+    if m and ("design" in low or m.group(1).lower() != "art"):
+        return [_call(WRITE_DESIGN, file=f"design/{m.group(1).lower()}.md", goal=t)]
     if re.search(r"\bplay[- ]?test (?:reports?|results?)\b|\b(?:last|latest|recent|old|past|previous) play[- ]?tests?\b"
                  r"|\bplay[- ]?tests? (?:i|we) (?:did|ran|had)\b", low):
         return [_call("playtests")]
@@ -140,10 +155,6 @@ def match(text: str) -> Optional[list[dict]]:
         return [_call("run_output")]
     if re.match(r"^(?:status|how'?s it going|what'?s going on)$", low):
         return [_call("status")]
-    m = re.match(r"^(?:write|draft|make) (?:the |a |my )?(?:design )?(" + "|".join(DESIGN_DOCS) + r")"
-                 r"(?: doc(?:ument)?)?\b(.*)$", t, re.I)
-    if m and ("design" in low or m.group(1).lower() != "art"):
-        return [_call(WRITE_DESIGN, file=f"design/{m.group(1).lower()}.md", goal=t)]
     return None
 
 

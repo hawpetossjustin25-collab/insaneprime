@@ -190,7 +190,7 @@ class InsanePrimeTab(QWidget):
         box = suggestions or SuggestionBox(hub.home, commit=hub.installed_commit)
         self.controller = controller or Controller(hub, link, suggestions=box)
         self.voice = VoicePanel(VoiceAgent(self.controller, link), speaker=speaker, listener=listener)
-        self.voice.acted.connect(self.refresh)
+        self.voice.acted.connect(self._after_voice)
         self.panels.addTab(self.voice, "Talk to Jarvis")
         self.panels.addTab(self._tell_panel(), "Tell Jarvis")
         self.panels.addTab(self._updates_panel(), "Updates")
@@ -516,6 +516,13 @@ class InsanePrimeTab(QWidget):
             return False
         self.refresh()
         return True
+
+    def _after_voice(self) -> None:
+        """Jarvis did something by voice: show it, and follow the game's output if he started it."""
+        self.refresh()
+        if self.project is not None and not self._timer.isActive() and self.hub.run_output(self.project, 1)["running"]:
+            self.output.clear()
+            self._timer.start()
 
     def _poll_run(self) -> None:
         if self._closed or self.project is None:

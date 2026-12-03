@@ -790,3 +790,43 @@ def test_keep_listening_wait_plus_command_without_jarvis_only_cancels(qapp, hub,
     qapp.processEvents()
     assert sent == ["no"]
     panel.shutdown()
+
+
+@pytest.mark.parametrize("said,want", [("okay, open Blender instead", None), ("sure, run my game", None),
+                                       ("okay do it", True), ("yes please", True), ("yes, go ahead", True)])
+def test_a_yes_followed_by_a_new_command_is_a_new_request(said, want):
+    assert intents.answer(said) is want
+
+
+def test_okay_plus_a_new_command_asks_about_the_new_one(hub, game, started):
+    a = agent_for(hub)
+    a.handle("run my game")
+    out = a.handle("okay, open Blender instead")
+    assert started == [] and "Blender" in out["say"] and out["waiting"]
+
+
+def test_a_design_brief_about_play_testing_is_a_design_write():
+    calls = intents.match("write the design brief about play-testing robots")
+    assert calls and calls[0]["call"] == "write_design" and calls[0]["args"]["file"] == "design/brief.md"
+
+
+def test_a_game_started_by_voice_shows_its_output(qapp, hub, game, monkeypatch):
+    from insaneprime.ui.studio import InsanePrimeTab
+    studio = InsanePrimeTab(hub, speaker=FakeSpeaker(), listener=FakeListener)
+    assert studio.load(str(game.root))
+    wait_qt(qapp, lambda: studio.project is not None and not studio._busy)
+    assert not studio._timer.isActive()
+    monkeypatch.setattr(hub, "run_output", lambda project, lines=40: {"running": True, "output": ["hello"], "exit": None})
+    studio.voice.acted.emit()
+    assert studio._timer.isActive()
+    studio.shutdown()
+
+
+def test_keep_listening_asks_for_jarvis_yes(qapp, hub, game):
+    from insaneprime.ui.voice_panel import VoicePanel
+    panel = VoicePanel(agent_for(hub), speaker=FakeSpeaker(), listener=FakeListener)
+    panel.keep_box.setChecked(True)
+    panel.send("run my game")
+    wait_qt(qapp, lambda: panel.yes_btn.isEnabled())
+    assert "Jarvis, yes" in panel.status.text()
+    panel.shutdown()

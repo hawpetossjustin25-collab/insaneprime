@@ -139,7 +139,9 @@ class VoicePanel(QWidget):
         if out.get("waiting"):
             self._asked_at = time.monotonic()
         self._show_waiting()
-        self._set_status("Say yes or no, or press a button." if out.get("waiting") else "Ready.")
+        ask = 'Say "Jarvis, yes" or "no", or press a button.' if self.keep_box.isChecked() else \
+            "Say yes or no, or press a button."
+        self._set_status(ask if out.get("waiting") else "Ready.")
         if self.speak_box.isChecked() and self.speaker.say(say):
             self._deaf_until = time.monotonic() + 0.5 + 0.42 * len(say.split())  # don't hear Jarvis's own voice
         if out.get("changed"):
