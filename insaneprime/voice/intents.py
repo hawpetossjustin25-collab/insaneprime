@@ -49,15 +49,20 @@ def answer(text: str) -> Optional[bool]:
     return None
 
 
+# Words that put a request on hold; "don't" or "stop" before a command negate it instead, so they never start one.
+_HOLD = re.compile(r"^(?:(?:hey |ok |okay )?jarvis\b[\s,.:!]*)?(?:please[\s,]+)?"
+                   r"(?:wait|hold on|hang on|no|nope|not now|not yet|actually)\b[\s,.:;!-]*(?:please[\s,]+)?", re.I)
+
+
 def after_no(text: str) -> str:
-    """"wait, open Blender instead" -> "open Blender instead": a new command said right after a no ("" if none)."""
-    t = clean(text).replace(",", " ")
-    t = re.sub(r"^\s*(?:hey |ok |okay )?jarvis\b", "", t, flags=re.I).strip()
-    for n in sorted(NO, key=len, reverse=True):
-        if t.lower().startswith(n + " "):
-            rest = clean(t[len(n):])
-            return rest if match(rest) else ""
-    return ""
+    """"wait, open Blender instead" -> "open Blender instead": a new command said right after a no ("" if none).
+    The command keeps its own wording and punctuation."""
+    t = clean(text)
+    m = _HOLD.match(t)
+    if not m or m.end() == len(t):
+        return ""
+    rest = clean(t[m.end():])
+    return rest if match(rest) is not None else ""
 
 
 def _seconds(text: str) -> Optional[int]:

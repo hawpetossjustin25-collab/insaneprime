@@ -755,3 +755,38 @@ def test_a_new_command_after_wait_replaces_the_pending_one(hub, game, started):
     assert started == []
     assert a.pending is not None and "Blender" in out["say"] and out["waiting"]
     assert a.handle("no")["say"] == "OK, I won't."
+
+
+@pytest.mark.parametrize("said,rest", [
+    ("wait, open Blender instead", "open Blender instead"),
+    ("please wait, open Blender instead", "open Blender instead"),
+    ("Jarvis, hold on, help", "help"),
+    ("wait, add a task: give the player 1,500 coins", "add a task: give the player 1,500 coins"),
+    ("don't list my games", ""),
+    ("stop, list my games", ""),
+    ("wait", ""),
+    ("no thanks", ""),
+])
+def test_after_no_finds_only_real_replacement_commands(said, rest):
+    assert intents.after_no(said) == rest
+
+
+def test_wait_then_help_lists_the_commands(hub, game):
+    a = agent_for(hub)
+    a.handle("run my game")
+    out = a.handle("wait, help")
+    assert a.pending is None and "dropped" in out["say"].lower() and out["source"] != "gate"
+
+
+def test_keep_listening_wait_plus_command_without_jarvis_only_cancels(qapp, hub, game, monkeypatch):
+    from insaneprime.ui.voice_panel import VoicePanel
+    panel = VoicePanel(agent_for(hub), speaker=FakeSpeaker(), listener=FakeListener)
+    sent = []
+    panel.keep_box.setChecked(True)
+    panel.agent.handle("run my game")
+    monkeypatch.setattr(panel, "send", sent.append)
+    panel._asked_at, panel._deaf_until = time.monotonic(), 0
+    panel.relay.speech.emit({"heard": "wait, list my games", "confidence": 0.9})
+    qapp.processEvents()
+    assert sent == ["no"]
+    panel.shutdown()

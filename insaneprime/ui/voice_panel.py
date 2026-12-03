@@ -201,7 +201,8 @@ class VoicePanel(QWidget):
         if woke and rest:
             self.send(rest)
         elif self.agent.waiting() and time.monotonic() - self._asked_at < ANSWER_S and intents.answer(heard) is False:
-            self.send(heard)  # a bare "no" from anyone is safe; a yes has to start with "Jarvis"
+            # A bare "no" from anyone is safe; a yes, or a new command after "wait", has to start with "Jarvis".
+            self.send("no" if intents.after_no(heard) else heard)
 
     # ---- view ---------------------------------------------------------------------------------------------
     def _add(self, who: str, text: str) -> None:
