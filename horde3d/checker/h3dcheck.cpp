@@ -71,16 +71,19 @@ int finish(const Report &r, bool ok, int code, const char *why) {
     return code;
 }
 
-GLFWwindow *open_window(int w, int h, H3DRenderDevice::List &dev, std::string &name) {
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_DEPTH_BITS, 24);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    if (GLFWwindow *win = glfwCreateWindow(w, h, "h3dcheck", nullptr, nullptr)) {
-        dev = H3DRenderDevice::OpenGL4;
-        name = "OpenGL4";
-        return win;
+GLFWwindow *open_window(int w, int h, bool gl4, H3DRenderDevice::List &dev, std::string &name) {
+    if (gl4) {
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_DEPTH_BITS, 24);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        if (GLFWwindow *win = glfwCreateWindow(w, h, "h3dcheck", nullptr, nullptr)) {
+            dev = H3DRenderDevice::OpenGL4;
+            name = "OpenGL4";
+            return win;
+        }
     }
     glfwDefaultWindowHints();
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -113,14 +116,34 @@ int main(int argc, char **argv) {
     }
     if (!glfwInit()) return finish(r, false, 2, "no window system for OpenGL");
     H3DRenderDevice::List dev = H3DRenderDevice::OpenGL2;
-    GLFWwindow *win = open_window(w, h, dev, r.device);
+    GLFWwindow *win = open_window(w, h, true, dev, r.device);
+    bool up = false;
+    if (win) {
+        glfwMakeContextCurrent(win);
+        up = h3dInit(dev);
+    }
+    if (win && !up && dev == H3DRenderDevice::OpenGL4) {
+        // h3dInit stays marked as started after a failure, so it must be released before trying OpenGL 2,
+        // and the OpenGL 2 device needs a compatibility context, not the 4.3 core one. OpenGL 4's start-up errors
+        // are kept as warnings: they say why it fell back, not that the model is broken.
+        drain(r);
+        for (const std::string &e : r.errors) r.warnings.push_back("OpenGL 4 didn't start: " + e);
+        r.errors.clear();
+        h3dRelease();
+        glfwDestroyWindow(win);
+        win = open_window(w, h, false, dev, r.device);
+        if (win) {
+            glfwMakeContextCurrent(win);
+            up = h3dInit(dev);
+        }
+    }
     if (!win) {
         glfwTerminate();
         return finish(r, false, 2, "couldn't open an OpenGL 2 or 4 window");
     }
-    glfwMakeContextCurrent(win);
-    if (!h3dInit(dev) && !(dev == H3DRenderDevice::OpenGL4 && (r.device = "OpenGL2", h3dInit(H3DRenderDevice::OpenGL2)))) {
+    if (!up) {
         drain(r);
+        h3dRelease();
         glfwDestroyWindow(win);
         glfwTerminate();
         return finish(r, false, 2, "Horde3D couldn't start on this graphics driver");
