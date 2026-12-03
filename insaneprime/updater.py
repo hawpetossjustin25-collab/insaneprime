@@ -150,7 +150,6 @@ class Updater:
         tmp = self.root / "app.next.tmp"
         try:
             pkg = self._download(found)
-            self._set(state="testing", **base, at=int(self.clock()))
             unpack(pkg, tmp)
             self._requirements(tmp)
             code, out = self.runner([self.python, "-m", "pytest", "-q", "-p", "no:cacheprovider"], tmp,
@@ -167,8 +166,11 @@ class Updater:
             return self._set(state="staged", **base, tests=summary, at=int(self.clock()))
         except (updates.UpdateError, OSError) as exc:
             shutil.rmtree(tmp, ignore_errors=True)
-            return self._set(state="failed", **{**base, "bad": sorted({*bad, commit})}, error=str(exc),
-                             at=int(self.clock()))
+            bad = sorted({*bad, commit})
+            if prev.get("state") == "staged" and (self.root / "app.next").is_dir():
+                # an older tested update is still waiting: keep it, just note the newer one failed
+                return self._set(**{**prev, "bad": bad, "newer_failed": {"commit": commit, "error": str(exc)}})
+            return self._set(state="failed", **{**base, "bad": bad}, error=str(exc), at=int(self.clock()))
 
     def _download(self, found: dict) -> bytes:
         latest = found["latest"]
