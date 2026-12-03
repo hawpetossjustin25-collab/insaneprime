@@ -92,14 +92,15 @@ def load(project: GameProject, draft_id: str) -> dict:
 def pending(project: GameProject) -> list[dict]:
     folder = _drafts(project)
     out = []
-    for f in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+    for f in folder.glob("*.json") if folder.is_dir() else ():
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
+            written = f.stat().st_mtime_ns
         except (OSError, ValueError):  # a change being written right now, or a damaged file: not a reviewable change
             continue
         if d.get("status") == "proposed":
-            out.append({k: d[k] for k in ("id", "at", "file", "summary")})
-    return out
+            out.append((d["at"], written, {k: d[k] for k in ("id", "at", "file", "summary")}))
+    return [d for _, _, d in sorted(out, key=lambda x: (x[0], x[1]))]  # oldest first; ids are random
 
 
 def _mark(project: GameProject, draft: dict, status: str) -> None:

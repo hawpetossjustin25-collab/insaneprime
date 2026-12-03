@@ -20,7 +20,7 @@ insaneprime = "insaneprime.app:main"
 include = ["insaneprime*"]
 
 [tool.setuptools.package-data]
-insaneprime = ["template/**/*", "guides/*.md", "apps/guides/*.md", "assets/*"]
+insaneprime = ["template/**/*", "guides/*.md", "apps/guides/*.md", "assets/*", "voice/*.ps1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
