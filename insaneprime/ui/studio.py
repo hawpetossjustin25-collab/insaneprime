@@ -399,7 +399,8 @@ class InsanePrimeTab(QWidget):
                    "trial": "Running the new version; it's kept once it has started properly.",
                    "ok": "The new version started properly and was kept.",
                    "rolled_back": "The new version didn't start properly, so the previous one was put back.",
-                   "failed": "The new version wasn't installed", "busy": "An update is already running."}
+                   "failed": "The new version wasn't installed", "busy": "An update is already running.",
+                   "discarded": "Automatic updates are off, so the waiting new version was thrown away."}
 
     def show_auto_update(self, r: dict) -> None:
         """The background updater's latest round, under the check result."""

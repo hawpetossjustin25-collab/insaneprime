@@ -171,14 +171,28 @@ class AutoUpdates(QObject):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.round)
         self.finished.connect(win.studio.show_auto_update)
+        win.studio.auto_update_box.toggled.connect(self.switched)
 
     def start(self) -> bool:
-        if self.root is None or not self.hub.settings().get("auto_update", True):
+        if self.root is None:
             return False
-        QTimer.singleShot(self.CONFIRM_MS, self.confirm)
+        QTimer.singleShot(self.CONFIRM_MS, self.confirm)  # a version already in trial is confirmed even when off
+        if not self.hub.settings().get("auto_update", True):
+            return False
         QTimer.singleShot(self.FIRST_MS, self.round)
         self.timer.start(self.EVERY_MS)
         return True
+
+    def switched(self, on: bool) -> None:
+        if self.root is None:
+            return
+        from insaneprime import launcher
+        if not on:
+            self.timer.stop()
+            launcher.discard_staged(self.root)
+        elif not self.timer.isActive():
+            QTimer.singleShot(self.FIRST_MS, self.round)
+            self.timer.start(self.EVERY_MS)
 
     def confirm(self) -> bool:
         from insaneprime import launcher
@@ -199,6 +213,10 @@ class AutoUpdates(QObject):
                 result = {"state": "failed", "error": repr(exc)}
             finally:
                 self._busy.release()
+            if not self.hub.settings()["auto_update"]:  # switched off while this round was staging
+                from insaneprime import launcher
+                if launcher.discard_staged(self.root):
+                    result = launcher.read_state(self.root)
             self.finished.emit(result)
         threading.Thread(target=work, name="insaneprime-updates", daemon=True).start()
         return True
