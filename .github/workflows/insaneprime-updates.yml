@@ -75,6 +75,49 @@ jobs:
       - name: Check the package builds
         run: python scripts/package_release.py --out "${{ runner.temp }}/package-check"
 
+  horde3d-kit:
+    name: Build the Horde3D model-checker kit on Windows
+    needs: already-released
+    if: needs.already-released.outputs.exists != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Build Horde3D v2.1.0, ColladaConv and h3dcheck
+        run: python horde3d/build_kit.py --out "${{ runner.temp }}/h3d" --zip
+
+      - name: Test the kit (drawing is skipped without an OpenGL 2 screen)
+        run: |
+          python -m pip install -r requirements-dev.txt
+          $zip = "${{ runner.temp }}/h3d/horde3d-kit-win-x64.zip"
+          $sha = ((Get-Content "$zip.sha256") -split ' ')[0]
+          $req = @{ zip = $zip; sha256 = $sha } | ConvertTo-Json -Compress
+          python -m insaneprime.apps horde3d_install $req
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python -m pytest -q -p no:cacheprovider tests/test_horde3d.py -rs
+
+      - name: Keep the kit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: horde3d-kit-win-x64
+          path: |
+            ${{ runner.temp }}/h3d/horde3d-kit-win-x64.zip
+            ${{ runner.temp }}/h3d/horde3d-kit-win-x64.zip.sha256
+          retention-days: 90
+
   publish-preview:
     name: Publish the preview release
     needs: [already-released, verify]

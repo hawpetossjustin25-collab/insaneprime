@@ -41,3 +41,22 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q    # on Windows leave QT_QPA_PLATF
 ```
 
 Real Godot and Blender checks run where they are installed and are skipped otherwise.
+
+## Horde3D model checker
+
+An extra check for models, next to Godot: the official [Horde3D](https://github.com/horde3d/Horde3D) engine
+(v2.1.0, EPL licence, not copied into this project) loads and draws a `.glb` and says whether it loaded, was drawn
+lit and has the right size. The `.glb` is written as COLLADA, converted by Horde3D's own ColladaConv, then drawn by
+`h3dcheck` (`horde3d/checker`), which frames the model, takes a screenshot and prints one JSON report.
+
+```bash
+python horde3d/build_kit.py --out build/h3d --zip           # C++14 compiler, CMake 3.14+, OpenGL headers
+python -m insaneprime.apps horde3d_install '{"zip": "build/h3d/horde3d-kit-win-x64.zip", "sha256": "<from .sha256>"}'
+python -m insaneprime.apps horde3d_check                    # draws a 2 x 4 x 1 m test box
+python -m insaneprime.apps horde3d_check '{"model": "assets/export/crate.glb"}'
+```
+
+The kit lives in `%LOCALAPPDATA%\InsanePrimeStudio\horde3d` (`~/tools/horde3d` on Linux, or `INSANEPRIME_HORDE3D`).
+CI builds the Windows kit on every change and keeps it as the `horde3d-kit-win-x64` artifact. Drawing needs an
+OpenGL 2 screen; without one `h3dcheck` exits 2 and the drawing tests are skipped. Screenshots are kept in
+`%LOCALAPPDATA%\InsanePrime\horde3d_checks`.
