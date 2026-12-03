@@ -63,23 +63,31 @@ def choose(models: list[dict], prefer: tuple[str, ...] = ()) -> list[Model]:
 
 
 class Gemini:
-    def __init__(self, key: str, http: Http = http, prefer: tuple[str, ...] = (), max_calls: int = 20,
+    def __init__(self, key, http: Http = http, prefer: tuple[str, ...] = (), max_calls: int = 20,
                  sleep: Callable[[float], None] = time.sleep):
-        if not key:
+        """`key` is one Gemini key or several, in order: a model out of quota on one key is tried on the next."""
+        keys = [key] if isinstance(key, str) else list(key or [])
+        self._keys = list(dict.fromkeys(k for k in keys if k))
+        if not self._keys:
             raise LLMError("no Gemini key (set the GEMINI_API_KEY secret)", "off")
-        self._key, self._http, self.prefer, self.max_calls, self._sleep = key, http, tuple(prefer), max_calls, sleep
+        self._k = 0
+        self._http, self.prefer, self.max_calls, self._sleep = http, tuple(prefer), max_calls, sleep
         self.calls = 0
         self._models: Optional[list[Model]] = None
         self._at = 0
         self.log: list[dict] = []
 
     def _headers(self) -> dict:
-        return {"x-goog-api-key": self._key, "Content-Type": "application/json"}
+        return {"x-goog-api-key": self._keys[self._k], "Content-Type": "application/json"}
 
     @property
     def models(self) -> list[Model]:
         if self._models is None:
             status, body = self._http("GET", f"{API}/models?pageSize=1000", None, self._headers())
+            while status == 429 and self._k + 1 < len(self._keys):
+                self._k += 1
+                status, body = self._http("GET", f"{API}/models?pageSize=1000", None, self._headers())
+            self._k = 0
             if status != 200:
                 raise LLMError(f"Gemini's model list answered {status}", "quota" if status == 429 else "down")
             self._models = choose(json.loads(body).get("models", []), self.prefer)
@@ -108,7 +116,6 @@ class Gemini:
                     "contents": [{"role": "user", "parts": [{"text": prompt[: m.input_tokens * CHARS_PER_TOKEN]}]}],
                     "generationConfig": {"temperature": temperature, "maxOutputTokens": out,
                                          "responseMimeType": "application/json", "responseSchema": schema}}
-            self.calls += 1
             try:
                 status, raw = self._http("POST", f"{API}/models/{m.name}:generateContent", body, self._headers())
             except OSError as exc:
@@ -117,7 +124,9 @@ class Gemini:
                 if type(exc).__module__.split(".")[0] not in ("requests", "urllib3"):
                     raise
                 status, raw = 0, type(exc).__name__.encode()
-            self.log.append({"model": m.name, "status": status, "prompt_chars": len(prompt)})
+            self.log.append({"model": m.name, "status": status, "prompt_chars": len(prompt), "key": self._k + 1})
+            if status not in (404, 429):  # a retired model or an empty quota costs nothing and isn't counted
+                self.calls += 1
             if status == 200:
                 try:
                     data = json.loads(raw)
@@ -136,5 +145,9 @@ class Gemini:
                 tried += 1
                 self._sleep(5 * tried)
                 continue
+            if status == 429 and self._k + 1 < len(self._keys):  # this key's quota is used up: the next key
+                self._k, tried = self._k + 1, 0
+                continue
+            self._k = 0
             self._at, tried = self._at + 1, 0  # 404 retired, 429 out of quota, 400 too big, or still failing
         raise LLMError("every Gemini model is out of quota or failing right now", "quota")

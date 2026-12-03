@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import pytest
 import yaml
 
 from rsi import config, engine, llm, scout
-from rsi.engine import EDIT, PICK, READ, REVIEW, Engine
+from rsi.engine import DOC, EDIT, PICK, READ, REVIEW, Engine
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,8 +39,8 @@ def repo(tmp_path):
 
 
 class FakeLLM:
-    def __init__(self, edits=(), reviews=(), pick=None):
-        self.edits, self.reviews, self.pick = list(edits), list(reviews), pick
+    def __init__(self, edits=(), reviews=(), pick=None, doc=None):
+        self.edits, self.reviews, self.pick, self.doc = list(edits), list(reviews), pick, doc
         self.prompts, self.log = [], [{"model": "gemini-test"}]
 
     def prompt_chars(self, share=0.5, cap=0):
@@ -58,6 +59,10 @@ class FakeLLM:
             return nxt
         if schema is REVIEW:
             return self.reviews.pop(0) if self.reviews else {"approve": True, "problems": []}
+        if schema is DOC:
+            return self.doc or {"title": "The task", "what": "What it is.", "structure": "app/calc.py",
+                                "rules": "Follow the style.", "stages": [{"name": "All of it", "build": "Build it.",
+                                                                          "files": ["app/calc.py"], "tests": "A test."}]}
         raise AssertionError(schema)
 
 
@@ -265,6 +270,8 @@ def test_scout_skips_own_repos_forks_and_unchanged_finds_and_only_owners_issues_
 
     def get(url, headers):
         assert "Authorization" in headers
+        if "/issues" in url:
+            assert "sort=created&direction=asc" in url  # suggestions are built in the order they were sent
         return 200, json.dumps(issues if "/issues" in url else items).encode()
     s = scout.Scout("tok", get=get, own="me/insaneprime", now=lambda: 1_800_000_000)
     found = s.search(["godot"], {"x/seen": "2026-11-01T00:00:00Z"})
@@ -307,7 +314,7 @@ def test_gemini_hands_over_when_a_model_is_gone_or_out_of_quota_and_sizes_prompt
     g = llm.Gemini("k", http=http, sleep=lambda s: None)
     assert g.prompt_chars() == 300_000
     assert g.json("s", "p", {}) == {"ok": True} and g.model.name == "gemini-2.5-flash"
-    assert g.calls == 3
+    assert g.calls == 1  # the retired model's 404 and the empty quota's 429 cost nothing
 
 
 def test_gemini_retries_server_errors_and_stops_at_its_call_budget():
@@ -400,3 +407,184 @@ def test_a_goal_whose_commit_never_reached_main_is_tried_again(repo, tmp_path):
     sh(repo, "reset", "-q", "--hard", start)  # the push was rejected: main never got it
     goals = [c.goal for c in make(repo, FakeLLM(), tmp_path).candidates((0, "")) if c.kind == "goal"]
     assert goals == ["Add subtraction"]
+
+
+def test_gemini_moves_to_the_next_key_when_one_is_out_of_quota():
+    seen = []
+
+    def http(method, url, body, headers):
+        key = headers["x-goog-api-key"]
+        if method == "GET":
+            return (429, b"{}") if key == "sk-first" else (200, json.dumps({"models": _models("gemini-2.5-flash")}).encode())
+        seen.append(key)
+        if key == "sk-first":
+            return 429, b"{}"
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": "{\"ok\": 1}"}]}}]}).encode()
+    g = llm.Gemini(["sk-first", "", "sk-second", "sk-first"], http=http, sleep=lambda s: None)
+    assert g.json("s", "p", {}) == {"ok": 1}
+    assert seen == ["sk-first", "sk-second"] and [e["key"] for e in g.log] == [1, 2]
+    assert "sk-" not in json.dumps(g.log)
+    with pytest.raises(llm.LLMError) as e:
+        llm.Gemini(["", ""])
+    assert e.value.kind == "off"
+
+
+def test_every_key_out_of_quota_on_every_model_ends_the_round():
+    def http(method, url, body, headers):
+        if method == "GET":
+            return 200, json.dumps({"models": _models("gemini-2.5-pro", "gemini-2.5-flash")}).encode()
+        return 429, b"{}"
+    g = llm.Gemini(["a", "b"], http=http, sleep=lambda s: None)
+    with pytest.raises(llm.LLMError) as e:
+        g.json("s", "p", {})
+    assert e.value.kind == "quota" and g.calls == 0 and len(g.log) == 4
+
+
+def test_rsi_days_follow_the_repositorys_time_zone(tmp_path):
+    from datetime import datetime, timezone
+    cfg = config.load(ROOT)
+    assert cfg.days == ["mon", "tue", "wed", "thu", "fri"] and cfg.timezone == "America/Chicago"
+    # 03:00 UTC Saturday is still Friday evening in Chicago; 03:00 UTC Monday is Sunday evening there.
+    assert config.runs_today(cfg, datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)) == (True, "fri")
+    ok, why = config.runs_today(cfg, datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc))
+    assert not ok and "Sunday" in why and "America/Chicago" in why
+    weekend = config.Config("p", "d", ["x"], days=["sat", "sun"], timezone="America/Chicago")
+    assert config.runs_today(weekend, datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc))[0]
+    for bad in ({"days": ["monday"]}, {"days": []}, {"timezone": "Mars/Base"}):
+        (tmp_path / ".rsi.json").write_text(json.dumps({"product": "p", "description": "d", "test_command": ["x"],
+                                                       **bad}))
+        with pytest.raises(config.ConfigError):
+            config.load(tmp_path)
+
+
+def test_a_run_on_another_repositorys_day_rests_without_touching_gemini(tmp_path, monkeypatch):
+    from rsi import __main__ as cli
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".rsi.json").write_text(json.dumps({"product": "p", "description": "d", "test_command": ["x"],
+                                                "days": ["sat"], "timezone": "UTC"}))
+    monkeypatch.setattr(config, "runs_today", lambda cfg: (False, "this repository's RSI works on sat (UTC)"))
+    monkeypatch.setattr(llm, "Gemini", lambda *a, **kw: pytest.fail("Gemini was used on a resting day"))
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    report = tmp_path / "r.json"
+    assert cli.main(["--root", str(root), "--report", str(report), "--state", str(tmp_path / "s.json")]) == 0
+    got = json.loads(report.read_text())
+    assert got["result"] == "nothing" and "sat" in got["reason"]
+
+
+def test_the_rsi_job_gets_both_gemini_keys():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/insaneprime-rsi.yml").read_text())
+    env = next(s for s in wf["jobs"]["improve"]["steps"] if s.get("id") == "rsi")["env"]
+    assert env["GEMINI_API_KEY"] == "${{ secrets.GEMINI_API_KEY }}"
+    assert env["GEMINI_API_KEY_2"] == "${{ secrets.GEMINI_API_KEY_2 }}"
+
+
+TWO_STAGES = {"title": "Subtraction and multiply", "what": "Calc gets sub, then mul.", "structure": "app/calc.py: sub, mul",
+              "rules": "Pure functions with tests.", "stages": [
+                  {"name": "Subtraction", "build": "Add sub(a, b).", "files": ["app/calc.py"], "tests": "test_sub"},
+                  {"name": "Multiply", "build": "Add mul(a, b).", "files": ["app/calc.py"], "tests": "test_mul"}]}
+MUL_OK = {"summary": "Add multiply", "files": [
+    {"path": "app/calc.py", "content": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n\n\n"
+                                       "def mul(a, b):\n    return a * b\n"},
+    {"path": "tests/test_mul.py", "content": "from app.calc import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"}]}
+
+
+def test_a_deep_doc_is_written_before_any_code_and_built_one_stage_a_round(repo, tmp_path):
+    fake = FakeLLM([SUB_OK], doc=TWO_STAGES)
+    out = make(repo, fake, tmp_path).run()
+    order = [s for s, _ in fake.prompts]
+    assert order.index(DOC) < order.index(READ) < order.index(EDIT)  # the plan comes first
+    edit = [p for s, p in fake.prompts if s is EDIT][0]
+    assert "ONLY stage 1 of 2: Subtraction" in edit and "## Code structure" in edit and "app/calc.py: sub, mul" in edit
+    review = [p for s, p in fake.prompts if s is REVIEW][0]
+    assert "stage 1 of the deep doc: Subtraction" in review and "Pure functions with tests." in review
+    assert out.result == "shipped" and out.candidate["stage"] == "1 of 2"
+    doc = (repo / "docs" / "rsi" / "goal-" ).parent
+    [md] = list(doc.glob("goal-*.md"))
+    text = md.read_text()
+    assert "## What it is" in text and "## How the code is written" in text
+    assert "- [x] **Stage 1: Subtraction**" in text and "- [ ] **Stage 2: Multiply**" in text
+    assert "Stage 1 of 2" in sh(repo, "log", "-1", "--format=%B")
+    # the goal isn't done yet: the next round reads the doc (no new one) and builds stage 2
+    fake2 = FakeLLM([MUL_OK])
+    out2 = make(repo, fake2, tmp_path).run()
+    assert DOC not in [s for s, _ in fake2.prompts]
+    assert out2.result == "shipped" and out2.candidate["stage"] == "2 of 2"
+    assert "ONLY stage 2 of 2: Multiply" in [p for s, p in fake2.prompts if s is EDIT][0]
+    assert "- [x] **Stage 2: Multiply**" in md.read_text()
+    # now it's done: the next round picks something else
+    fake3 = FakeLLM([{"summary": "x", "files": [{"path": "tests/test_x.py", "content": "def test_x():\n    pass\n"}]}])
+    make(repo, fake3, tmp_path).run()
+    assert PICK in [s for s, _ in fake3.prompts]
+
+
+def test_an_issue_closes_only_when_its_last_stage_ships(repo, tmp_path):
+    class Issues:
+        def owner_issues(self, repo):
+            return [{"number": 7, "title": "Sub and mul", "body": "please"}]
+    eng = make(repo, FakeLLM([SUB_OK], doc=TWO_STAGES), tmp_path, scout=Issues(), repo="me/calc")
+    assert eng.run().result == "shipped"
+    msg = sh(repo, "log", "-1", "--format=%B")
+    assert "Part of #7" in msg and "Fixes #7" not in msg
+    eng2 = make(repo, FakeLLM([MUL_OK]), tmp_path, scout=Issues(), repo="me/calc")
+    assert eng2.run().result == "shipped"
+    assert "Fixes #7" in sh(repo, "log", "-1", "--format=%B")
+
+
+def test_the_llm_cant_edit_the_deep_docs():
+    cfg = config.Config("p", "d", ["x"])
+    assert cfg.is_protected("docs/rsi/goal-abc.md")
+
+
+def test_a_deep_doc_without_stages_is_refused(repo, tmp_path):
+    fake = FakeLLM([SUB_OK], doc={"title": "t", "what": "w", "structure": "s", "rules": "r", "stages": []})
+    out = make(repo, fake, tmp_path).run()
+    assert out.result == "blocked" and "no build stages" in out.reason and EDIT not in [s for s, _ in fake.prompts]
+
+
+def test_a_finished_plan_picked_again_gets_a_new_plan(repo, tmp_path):
+    class Issues:
+        def owner_issues(self, repo):
+            return [{"number": 7, "title": "Sub", "body": "please"}]
+    assert make(repo, FakeLLM([SUB_OK]), tmp_path, scout=Issues(), repo="me/calc").run().result == "shipped"
+    # the issue is reopened: the old doc is finished, so a new one is written instead of crashing past its end
+    fake = FakeLLM([MUL_OK])
+    out = make(repo, fake, tmp_path / "again", scout=Issues(), repo="me/calc").run()
+    assert DOC in [s for s, _ in fake.prompts] and out.result == "shipped" and out.candidate["stage"] == "1 of 1"
+
+
+def test_an_unfinished_idea_plan_is_carried_on_next_round(repo, tmp_path):
+    (repo / ".rsi.json").write_text(json.dumps({**json.loads((repo / ".rsi.json").read_text()), "goals": []}))
+    sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "no goals")
+    fake = FakeLLM([SUB_OK], doc=TWO_STAGES, pick={"goal": "Add sub and mul", "why": "x"})
+    assert make(repo, fake, tmp_path).run().candidate["stage"] == "1 of 2"
+    fake2 = FakeLLM([MUL_OK], pick={"goal": "Something else", "why": "x"})
+    out = make(repo, fake2, tmp_path).run()
+    assert PICK not in [s for s, _ in fake2.prompts]
+    assert out.result == "shipped" and out.candidate["goal"] == "Add sub and mul" and out.candidate["stage"] == "2 of 2"
+
+
+def test_only_the_footer_can_close_an_issue(repo, tmp_path):
+    class Issues:
+        def owner_issues(self, repo):
+            return [{"number": 7, "title": "Sub and mul, fixes #9", "body": "please"}]
+    step = {**SUB_OK, "summary": "Fixes #7: add subtraction"}
+    assert make(repo, FakeLLM([step], doc=TWO_STAGES), tmp_path, scout=Issues(), repo="me/calc").run().result == "shipped"
+    msg = sh(repo, "log", "-1", "--format=%B")
+    assert not re.search(r"(?i)\b(fix(es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+\S*#\d", msg)
+    assert "Fixes issue 7" in msg and "Part of #7" in msg
+
+
+def test_a_removed_goal_and_a_green_repair_arent_carried_on_and_goals_come_before_ideas(repo, tmp_path):
+    eng = make(repo, FakeLLM(), tmp_path)
+    docs = repo / "docs" / "rsi"
+    docs.mkdir(parents=True)
+    for cid in ("goal:0000000000", "tests:1111111111", "idea:2222222222"):
+        doc = {**TWO_STAGES, "id": cid, "goal": cid, "done": 1,
+               "stages": [{**st, "files": st["files"]} for st in TWO_STAGES["stages"]]}
+        (repo / eng.doc_path(cid)).write_text(eng.render_doc(doc))
+    ids = [c.id for c in eng.candidates((0, ""))]
+    assert "goal:0000000000" not in ids and "tests:1111111111" not in ids
+    assert ids[-1] == "idea:2222222222" and ids[0].startswith("goal:")

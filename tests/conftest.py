@@ -13,6 +13,13 @@ def private_homes(tmp_path, monkeypatch):
     monkeypatch.setenv("INSANEPRIME_GAMES", str(tmp_path / "insaneprime-games"))
     monkeypatch.setenv("JARVIS_BOOKS_HOME", str(tmp_path / "jarvis-home"))
     monkeypatch.setenv("JARVIS_BOOKS_MIRROR", str(tmp_path / "jarvis-books"))
+    monkeypatch.delenv("INSANEPRIME_GITHUB_TOKEN", raising=False)
+    from insaneprime import suggestions
+
+    def offline(*a, **kw):
+        raise OSError("tests never reach the real GitHub")
+    monkeypatch.setattr(suggestions, "git_token", lambda *a, **kw: None)  # nor the real sign-in
+    monkeypatch.setattr(suggestions, "http", offline)
 
 
 @pytest.fixture(scope="session")

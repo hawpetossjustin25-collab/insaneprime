@@ -13,6 +13,13 @@ from rsi import config, llm, scout
 from rsi.engine import Engine, Outcome
 
 
+KEY_NAMES = ("GEMINI_API_KEY", "GEMINI_API_KEY_2")  # repository secrets, tried in this order
+
+
+class _Resting(Exception):
+    """Not this repository's day: the shared Gemini keys belong to another repository today."""
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m rsi")
     ap.add_argument("--root", default=".")
@@ -22,15 +29,22 @@ def main(argv=None) -> int:
     root = Path(args.root).resolve()
     cfg = config.load(root)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
+    today, why = config.runs_today(cfg)
+    keys = [os.environ.get(n, "") for n in KEY_NAMES]
     try:
-        brain = llm.Gemini(os.environ.get("GEMINI_API_KEY", ""), prefer=tuple(cfg.prefer_models),
-                           max_calls=cfg.max_calls)
+        if not today:
+            raise _Resting(why)
+        brain = llm.Gemini(keys, prefer=tuple(cfg.prefer_models), max_calls=cfg.max_calls)
+    except _Resting as exc:
+        outcome = Outcome("nothing", reason=str(exc))
     except llm.LLMError as exc:
         outcome = Outcome("blocked", reason=str(exc))
     else:
         finder = scout.Scout(os.environ.get("GITHUB_TOKEN", ""), own=repo)
         outcome = Engine(root, cfg, brain, finder, repo, Path(args.state)).run()
-    report = {**asdict(outcome), "models": [m["model"] for m in getattr(locals().get("brain"), "log", [])]}
+    report = {**asdict(outcome), "models": [m["model"] for m in getattr(locals().get("brain"), "log", [])],
+              "calls": [{k: m.get(k) for k in ("model", "status", "key")}
+                        for m in getattr(locals().get("brain"), "log", [])]}
     Path(args.report).write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"RSI: {outcome.result}" + (f" ({outcome.commit[:12]}) {outcome.summary}" if outcome.commit else
                                       f": {outcome.reason}" if outcome.reason else ""))
