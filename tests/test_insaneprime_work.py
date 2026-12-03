@@ -419,7 +419,7 @@ def test_the_workflow_tests_every_change_and_publishes_only_scheduled_runs_on_ma
     assert verify["runs-on"] == "windows-latest" and "permissions" not in verify
     assert any("pytest" in s.get("run", "") for s in verify["steps"])
     pub = jobs["publish-preview"]
-    assert pub["permissions"] == {"contents": "write"} and set(pub["needs"]) == {"already-released", "verify"}
+    assert pub["permissions"] == {"contents": "write"} and set(pub["needs"]) == {"already-released", "verify", "horde3d-kit"}
     assert "refs/heads/main" in pub["if"] and "pull_request" not in pub["if"]
     assert "schedule" in pub["if"] and "workflow_dispatch" in pub["if"]
     script = "\n".join(s.get("run", "") for s in pub["steps"])
