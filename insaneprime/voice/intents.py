@@ -47,7 +47,17 @@ def answer(text: str) -> Optional[bool]:
     if any(t.startswith(y + " ") for y in YES):
         return not _NEGATED.search(t)  # "okay, don't do it" is a no
     return None
-    return None
+
+
+def after_no(text: str) -> str:
+    """"wait, open Blender instead" -> "open Blender instead": a new command said right after a no ("" if none)."""
+    t = clean(text).replace(",", " ")
+    t = re.sub(r"^\s*(?:hey |ok |okay )?jarvis\b", "", t, flags=re.I).strip()
+    for n in sorted(NO, key=len, reverse=True):
+        if t.lower().startswith(n + " "):
+            rest = clean(t[len(n):])
+            return rest if match(rest) else ""
+    return ""
 
 
 def _seconds(text: str) -> Optional[int]:

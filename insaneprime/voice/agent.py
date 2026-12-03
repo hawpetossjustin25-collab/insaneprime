@@ -109,8 +109,11 @@ class VoiceAgent:
                     self.pending = None
                 else:
                     yes = intents.answer(heard)
-                    if yes is not None:
+                    instead = intents.after_no(heard) if yes is False else ""
+                    if yes is not None and not instead:
                         return self._decide(heard, yes)
+                    if instead:  # "wait, open Blender instead": the old request is dropped, the new one is asked
+                        heard = instead
                     self.pending = None
                     prefix = "I dropped the last request. "
             out = self._request(heard)
@@ -293,7 +296,8 @@ class VoiceAgent:
             return True, f"I saved {s.file}, and Godot loads the game with no errors."
         problems = catalog._list(check.get("errors") or [check.get("error") or "the game didn't load"], 2)
         try:
-            retry = not check.get("errors")  # Godot didn't test it (it failed to start): the change waits again
+            # Godot couldn't start, so the change was never tested: it waits again. A hang counts as broken.
+            retry = not check.get("errors") and "didn't finish" not in str(check.get("error"))
             drafts.undo(project, s.args["draft"], saved.get("backup"), review_again=retry)
         except InsanePrimeError as exc:
             return False, f"I saved {s.file}, but Godot found problems: {problems}. I couldn't put it back: {exc}"

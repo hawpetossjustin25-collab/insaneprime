@@ -725,6 +725,33 @@ def test_a_check_that_times_out_puts_the_old_file_back(hub, game, monkeypatch):
     a = agent_for(hub)
     a.handle("save that change")
     out = a.handle("yes")
-    assert "didn't finish" in out["say"] and "I put the old file back" in out["say"] and "still in the list" in out["say"]
+    assert "didn't finish" in out["say"] and "I put the old file back" in out["say"]
     assert path.read_text(encoding="utf-8") == before
-    assert [d["file"] for d in drafts.pending(game)] == ["game/scripts/player.gd"]  # can be saved again later
+    assert drafts.pending(game) == []  # a change that hangs the game isn't offered again
+
+
+def test_godot_that_cannot_start_puts_the_file_back_and_keeps_the_change(hub, game, monkeypatch):
+    path = game.root / "game/scripts/player.gd"
+    before = path.read_text(encoding="utf-8")
+
+    def broken(project, timeout=300):
+        raise OSError("[WinError 193] Godot is not a valid Win32 application")
+
+    monkeypatch.setattr(hub, "check_game", broken)
+    drafts.propose(game, "game/scripts/player.gd", "extends Node\n", "x")
+    a = agent_for(hub)
+    a.handle("save that change")
+    out = a.handle("yes")
+    assert "couldn't check it" in out["say"] and "still in the list" in out["say"]
+    assert path.read_text(encoding="utf-8") == before
+    assert [d["file"] for d in drafts.pending(game)] == ["game/scripts/player.gd"]
+
+
+def test_a_new_command_after_wait_replaces_the_pending_one(hub, game, started):
+    a = agent_for(hub)
+    a.handle("run my game")
+    assert a.pending is not None
+    out = a.handle("wait, open Blender instead")
+    assert started == []
+    assert a.pending is not None and "Blender" in out["say"] and out["waiting"]
+    assert a.handle("no")["say"] == "OK, I won't."
