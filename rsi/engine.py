@@ -222,8 +222,12 @@ class Engine:
             for i in self.scout.owner_issues(self.repo):
                 out.append(Candidate(f"issue:{i['number']}", "issue", f"Owner's request #{i['number']}: {i['title']}",
                                      context=i["body"], issue=i["number"]))
+        have = {c.id for c in out}
+        out += [c for c in self.unfinished_plans() if c.id not in have]
         for g in self.cfg.goals:
-            out.append(Candidate("goal:" + hashlib.sha1(g.encode()).hexdigest()[:10], "goal", g))
+            cid = "goal:" + hashlib.sha1(g.encode()).hexdigest()[:10]
+            if cid not in {c.id for c in out}:
+                out.append(Candidate(cid, "goal", g))
         return [c for c in out if not self._cooling(c.id) and not (c.kind == "goal" and self._on_main(c.id))]
 
     def scout_candidate(self) -> Optional[Candidate]:
@@ -389,7 +393,27 @@ class Engine:
             return None
         if not isinstance(doc, dict) or doc.get("id") != cid or not doc.get("stages"):
             return None
+        if doc.get("done", 0) >= len(doc["stages"]):
+            return None  # finished, yet picked again (a reopened issue): it gets a new plan
         return doc
+
+    def unfinished_plans(self) -> list[Candidate]:
+        """Jobs whose deep doc still has stages to build, so a scouted or own-idea job isn't left half done."""
+        out = []
+        for f in sorted((self.root / DOC_DIR).glob("*.md")):
+            m = DOC_MARK.search(f.read_text(encoding="utf-8", errors="replace"))
+            try:
+                doc = json.loads(m.group(1)) if m else None
+            except ValueError:
+                continue
+            if not isinstance(doc, dict) or not isinstance(doc.get("id"), str) or self.doc_path(doc["id"]) != \
+                    f"{DOC_DIR}/{f.name}" or not 0 < doc.get("done", 0) < len(doc.get("stages") or []):
+                continue
+            kind = doc["id"].split(":", 1)[0]
+            if kind in ("scout", "idea", "goal", "tests"):  # an issue's plan goes on while the issue is open
+                out.append(Candidate(doc["id"], kind, str(doc.get("goal", "")), context="Carry on with the deep doc's "
+                                     "next stage. (Code may not be copied from another project in this round.)"))
+        return out
 
     def write_doc(self, cand: Candidate, brief: str) -> dict:
         got = self.llm.json(SYSTEM, f"{brief}\n\nBefore any code is written, write the deep doc for this task: the "
@@ -536,6 +560,8 @@ class Engine:
         msg = f"RSI: {out.summary.splitlines()[0][:72]}\n\n{cand.goal[:1500]}\n\nStage {doc['done']} of " \
               f"{len(doc['stages'])} of {self.doc_path(cand.id)}. Tries: {len(out.attempts)}. " \
               "Full test suite passed and the second review approved it."
+        # Only the footer may close an issue: GitHub would close one for "fixes #N" written anywhere in the message.
+        msg = re.sub(r"(?i)\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)([\w./-]*)#(\d+)", r"\1\2\3issue \4", msg)
         if cand.issue:
             msg += f"\n\nFixes #{cand.issue}" if last else f"\n\nPart of #{cand.issue}"
         if cand.scout:

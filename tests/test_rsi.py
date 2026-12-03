@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -541,3 +542,36 @@ def test_a_deep_doc_without_stages_is_refused(repo, tmp_path):
     fake = FakeLLM([SUB_OK], doc={"title": "t", "what": "w", "structure": "s", "rules": "r", "stages": []})
     out = make(repo, fake, tmp_path).run()
     assert out.result == "blocked" and "no build stages" in out.reason and EDIT not in [s for s, _ in fake.prompts]
+
+
+def test_a_finished_plan_picked_again_gets_a_new_plan(repo, tmp_path):
+    class Issues:
+        def owner_issues(self, repo):
+            return [{"number": 7, "title": "Sub", "body": "please"}]
+    assert make(repo, FakeLLM([SUB_OK]), tmp_path, scout=Issues(), repo="me/calc").run().result == "shipped"
+    # the issue is reopened: the old doc is finished, so a new one is written instead of crashing past its end
+    fake = FakeLLM([MUL_OK])
+    out = make(repo, fake, tmp_path / "again", scout=Issues(), repo="me/calc").run()
+    assert DOC in [s for s, _ in fake.prompts] and out.result == "shipped" and out.candidate["stage"] == "1 of 1"
+
+
+def test_an_unfinished_idea_plan_is_carried_on_next_round(repo, tmp_path):
+    (repo / ".rsi.json").write_text(json.dumps({**json.loads((repo / ".rsi.json").read_text()), "goals": []}))
+    sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "no goals")
+    fake = FakeLLM([SUB_OK], doc=TWO_STAGES, pick={"goal": "Add sub and mul", "why": "x"})
+    assert make(repo, fake, tmp_path).run().candidate["stage"] == "1 of 2"
+    fake2 = FakeLLM([MUL_OK], pick={"goal": "Something else", "why": "x"})
+    out = make(repo, fake2, tmp_path).run()
+    assert PICK not in [s for s, _ in fake2.prompts]
+    assert out.result == "shipped" and out.candidate["goal"] == "Add sub and mul" and out.candidate["stage"] == "2 of 2"
+
+
+def test_only_the_footer_can_close_an_issue(repo, tmp_path):
+    class Issues:
+        def owner_issues(self, repo):
+            return [{"number": 7, "title": "Sub and mul, fixes #9", "body": "please"}]
+    step = {**SUB_OK, "summary": "Fixes #7: add subtraction"}
+    assert make(repo, FakeLLM([step], doc=TWO_STAGES), tmp_path, scout=Issues(), repo="me/calc").run().result == "shipped"
+    msg = sh(repo, "log", "-1", "--format=%B")
+    assert not re.search(r"(?i)\b(fix(es|ed)?|close[sd]?|resolve[sd]?)\s*:?\s+\S*#\d", msg)
+    assert "Fixes issue 7" in msg and "Part of #7" in msg
