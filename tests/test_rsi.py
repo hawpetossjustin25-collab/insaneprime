@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from rsi import config, engine, llm, scout
-from rsi.engine import EDIT, PICK, READ, REVIEW, Engine
+from rsi.engine import DOC, EDIT, PICK, READ, REVIEW, Engine
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,8 +38,8 @@ def repo(tmp_path):
 
 
 class FakeLLM:
-    def __init__(self, edits=(), reviews=(), pick=None):
-        self.edits, self.reviews, self.pick = list(edits), list(reviews), pick
+    def __init__(self, edits=(), reviews=(), pick=None, doc=None):
+        self.edits, self.reviews, self.pick, self.doc = list(edits), list(reviews), pick, doc
         self.prompts, self.log = [], [{"model": "gemini-test"}]
 
     def prompt_chars(self, share=0.5, cap=0):
@@ -58,6 +58,10 @@ class FakeLLM:
             return nxt
         if schema is REVIEW:
             return self.reviews.pop(0) if self.reviews else {"approve": True, "problems": []}
+        if schema is DOC:
+            return self.doc or {"title": "The task", "what": "What it is.", "structure": "app/calc.py",
+                                "rules": "Follow the style.", "stages": [{"name": "All of it", "build": "Build it.",
+                                                                          "files": ["app/calc.py"], "tests": "A test."}]}
         raise AssertionError(schema)
 
 
@@ -309,7 +313,7 @@ def test_gemini_hands_over_when_a_model_is_gone_or_out_of_quota_and_sizes_prompt
     g = llm.Gemini("k", http=http, sleep=lambda s: None)
     assert g.prompt_chars() == 300_000
     assert g.json("s", "p", {}) == {"ok": True} and g.model.name == "gemini-2.5-flash"
-    assert g.calls == 3
+    assert g.calls == 1  # the retired model's 404 and the empty quota's 429 cost nothing
 
 
 def test_gemini_retries_server_errors_and_stops_at_its_call_budget():
@@ -432,7 +436,7 @@ def test_every_key_out_of_quota_on_every_model_ends_the_round():
     g = llm.Gemini(["a", "b"], http=http, sleep=lambda s: None)
     with pytest.raises(llm.LLMError) as e:
         g.json("s", "p", {})
-    assert e.value.kind == "quota" and g.calls == 4
+    assert e.value.kind == "quota" and g.calls == 0 and len(g.log) == 4
 
 
 def test_rsi_days_follow_the_repositorys_time_zone(tmp_path):
@@ -474,3 +478,66 @@ def test_the_rsi_job_gets_both_gemini_keys():
     env = next(s for s in wf["jobs"]["improve"]["steps"] if s.get("id") == "rsi")["env"]
     assert env["GEMINI_API_KEY"] == "${{ secrets.GEMINI_API_KEY }}"
     assert env["GEMINI_API_KEY_2"] == "${{ secrets.GEMINI_API_KEY_2 }}"
+
+
+TWO_STAGES = {"title": "Subtraction and multiply", "what": "Calc gets sub, then mul.", "structure": "app/calc.py: sub, mul",
+              "rules": "Pure functions with tests.", "stages": [
+                  {"name": "Subtraction", "build": "Add sub(a, b).", "files": ["app/calc.py"], "tests": "test_sub"},
+                  {"name": "Multiply", "build": "Add mul(a, b).", "files": ["app/calc.py"], "tests": "test_mul"}]}
+MUL_OK = {"summary": "Add multiply", "files": [
+    {"path": "app/calc.py", "content": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n\n\n"
+                                       "def mul(a, b):\n    return a * b\n"},
+    {"path": "tests/test_mul.py", "content": "from app.calc import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"}]}
+
+
+def test_a_deep_doc_is_written_before_any_code_and_built_one_stage_a_round(repo, tmp_path):
+    fake = FakeLLM([SUB_OK], doc=TWO_STAGES)
+    out = make(repo, fake, tmp_path).run()
+    order = [s for s, _ in fake.prompts]
+    assert order.index(DOC) < order.index(READ) < order.index(EDIT)  # the plan comes first
+    edit = [p for s, p in fake.prompts if s is EDIT][0]
+    assert "ONLY stage 1 of 2: Subtraction" in edit and "## Code structure" in edit and "app/calc.py: sub, mul" in edit
+    review = [p for s, p in fake.prompts if s is REVIEW][0]
+    assert "stage 1 of the deep doc: Subtraction" in review and "Pure functions with tests." in review
+    assert out.result == "shipped" and out.candidate["stage"] == "1 of 2"
+    doc = (repo / "docs" / "rsi" / "goal-" ).parent
+    [md] = list(doc.glob("goal-*.md"))
+    text = md.read_text()
+    assert "## What it is" in text and "## How the code is written" in text
+    assert "- [x] **Stage 1: Subtraction**" in text and "- [ ] **Stage 2: Multiply**" in text
+    assert "Stage 1 of 2" in sh(repo, "log", "-1", "--format=%B")
+    # the goal isn't done yet: the next round reads the doc (no new one) and builds stage 2
+    fake2 = FakeLLM([MUL_OK])
+    out2 = make(repo, fake2, tmp_path).run()
+    assert DOC not in [s for s, _ in fake2.prompts]
+    assert out2.result == "shipped" and out2.candidate["stage"] == "2 of 2"
+    assert "ONLY stage 2 of 2: Multiply" in [p for s, p in fake2.prompts if s is EDIT][0]
+    assert "- [x] **Stage 2: Multiply**" in md.read_text()
+    # now it's done: the next round picks something else
+    fake3 = FakeLLM([{"summary": "x", "files": [{"path": "tests/test_x.py", "content": "def test_x():\n    pass\n"}]}])
+    make(repo, fake3, tmp_path).run()
+    assert PICK in [s for s, _ in fake3.prompts]
+
+
+def test_an_issue_closes_only_when_its_last_stage_ships(repo, tmp_path):
+    class Issues:
+        def owner_issues(self, repo):
+            return [{"number": 7, "title": "Sub and mul", "body": "please"}]
+    eng = make(repo, FakeLLM([SUB_OK], doc=TWO_STAGES), tmp_path, scout=Issues(), repo="me/calc")
+    assert eng.run().result == "shipped"
+    msg = sh(repo, "log", "-1", "--format=%B")
+    assert "Part of #7" in msg and "Fixes #7" not in msg
+    eng2 = make(repo, FakeLLM([MUL_OK]), tmp_path, scout=Issues(), repo="me/calc")
+    assert eng2.run().result == "shipped"
+    assert "Fixes #7" in sh(repo, "log", "-1", "--format=%B")
+
+
+def test_the_llm_cant_edit_the_deep_docs():
+    cfg = config.Config("p", "d", ["x"])
+    assert cfg.is_protected("docs/rsi/goal-abc.md")
+
+
+def test_a_deep_doc_without_stages_is_refused(repo, tmp_path):
+    fake = FakeLLM([SUB_OK], doc={"title": "t", "what": "w", "structure": "s", "rules": "r", "stages": []})
+    out = make(repo, fake, tmp_path).run()
+    assert out.result == "blocked" and "no build stages" in out.reason and EDIT not in [s for s, _ in fake.prompts]

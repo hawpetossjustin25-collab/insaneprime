@@ -42,7 +42,9 @@ def main(argv=None) -> int:
     else:
         finder = scout.Scout(os.environ.get("GITHUB_TOKEN", ""), own=repo)
         outcome = Engine(root, cfg, brain, finder, repo, Path(args.state)).run()
-    report = {**asdict(outcome), "models": [m["model"] for m in getattr(locals().get("brain"), "log", [])]}
+    report = {**asdict(outcome), "models": [m["model"] for m in getattr(locals().get("brain"), "log", [])],
+              "calls": [{k: m.get(k) for k in ("model", "status", "key")}
+                        for m in getattr(locals().get("brain"), "log", [])]}
     Path(args.report).write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"RSI: {outcome.result}" + (f" ({outcome.commit[:12]}) {outcome.summary}" if outcome.commit else
                                       f": {outcome.reason}" if outcome.reason else ""))

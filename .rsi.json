@@ -15,7 +15,7 @@
                     "ai game development tool", "godot editor plugin"],
   "days": ["mon", "tue", "wed", "thu", "fri"],
   "timezone": "America/Chicago",
-  "max_calls": 16,
+  "max_calls": 40,
   "max_attempts": 6,
   "fresh_every": 3
 }

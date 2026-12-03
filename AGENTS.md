@@ -37,14 +37,17 @@ scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/packa
 - **RSI** (`rsi/`, settings `.rsi.json`, workflow `.github/workflows/insaneprime-rsi.yml`, every 4 hours and on
   demand): picks one improvement (a failing suite first, then the owner's open issues labelled `rsi`, then the
   goals in `.rsi.json`, then every other run a project found on GitHub by `scout_queries`, else Gemini's own idea),
-  builds it in a clean git worktree, runs the full suite and feeds failures back (fresh copy every `fresh_every`
+  first writes a deep doc for it (`docs/rsi/<job>.md`: what it is, the code structure, how the code is written,
+  and build stages with their tests; protected from the LLM's edits), builds the next unticked stage of it
+  in a clean git worktree, runs the full suite and feeds failures back (fresh copy every `fresh_every`
   tries, `max_attempts` in all), then gates (protected files, no tests removed, a new test required, size, secrets)
   and a second Gemini review. The `improve` job has only read access; the commit goes as a git bundle to `verify` (full suite, no secrets) and then `ship` (git only, never runs the commit's code) pushes it if main hasn't moved and starts the update workflow. A goal counts as done only when its commit is in main's history. Code may be
   copied only from PERMISSIVE licences, with the licence in `third_party/` and a line in `THIRD_PARTY_NOTICES.md`;
   other projects give ideas only. Tests run with no keys or tokens in their environment. Needs the
   `GEMINI_API_KEY` repository secret, plus `GEMINI_API_KEY_2` (a model out of quota on one key is tried on the next).
   The two keys are shared out by day: InsanePrime's RSI works Monday to Friday (`.rsi.json` `days`, `timezone`
-  America/Chicago); Justin's other repositories get Saturday and Sunday. A round on another day ends as "nothing". History: `.rsi/history.jsonl`; reports are run artifacts. Tests: tests/test_rsi.py.
+  America/Chicago); Justin's other repositories get Saturday and Sunday. A round on another day ends as "nothing". An owner issue's commit says "Part of #N" until its last stage ships, then "Fixes #N".
+  Only billed Gemini calls count toward `max_calls` (404s and 429s don't); the report lists every call's model and status. History: `.rsi/history.jsonl`; reports are run artifacts. Tests: tests/test_rsi.py.
 - **Suggestions tab** (`insaneprime/suggestions.py`, `ui/suggestions_panel.py`, control calls `suggest` and
   `suggestions`): the author's ideas for InsanePrime itself, kept in `suggestions.json` in the InsanePrime home and
   filed as issues labelled `rsi` signed in with Git Credential Manager's GitHub login (never stored by InsanePrime;

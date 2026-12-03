@@ -116,7 +116,6 @@ class Gemini:
                     "contents": [{"role": "user", "parts": [{"text": prompt[: m.input_tokens * CHARS_PER_TOKEN]}]}],
                     "generationConfig": {"temperature": temperature, "maxOutputTokens": out,
                                          "responseMimeType": "application/json", "responseSchema": schema}}
-            self.calls += 1
             try:
                 status, raw = self._http("POST", f"{API}/models/{m.name}:generateContent", body, self._headers())
             except OSError as exc:
@@ -126,6 +125,8 @@ class Gemini:
                     raise
                 status, raw = 0, type(exc).__name__.encode()
             self.log.append({"model": m.name, "status": status, "prompt_chars": len(prompt), "key": self._k + 1})
+            if status not in (404, 429):  # a retired model or an empty quota costs nothing and isn't counted
+                self.calls += 1
             if status == 200:
                 try:
                     data = json.loads(raw)

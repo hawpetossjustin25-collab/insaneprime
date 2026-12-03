@@ -11,7 +11,7 @@ from typing import Optional
 FILE = ".rsi.json"
 # Never edited by the RSI whatever a repository says: its own engine, CI, and anything holding secrets.
 ALWAYS_PROTECTED = (".github/*", ".github/**", "rsi/*", "rsi/**", ".rsi.json", ".rsi/**", ".git/**", "*.key", "*.pem",
-                    ".env", ".env.*", "**/.env", "**/*.key", "**/*.pem", "third_party/**", "THIRD_PARTY_NOTICES.md")
+                    "docs/rsi/**", ".env", ".env.*", "**/.env", "**/*.key", "**/*.pem", "third_party/**", "THIRD_PARTY_NOTICES.md")
 
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")

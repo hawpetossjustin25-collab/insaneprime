@@ -48,6 +48,20 @@ REVIEW = {"type": "OBJECT", "properties": {"approve": {"type": "BOOLEAN"},
                                            "problems": {"type": "ARRAY", "items": {"type": "STRING"}}},
           "required": ["approve", "problems"]}
 
+DOC = {"type": "OBJECT", "properties": {
+    "title": {"type": "STRING"},
+    "what": {"type": "STRING"},
+    "structure": {"type": "STRING"},
+    "rules": {"type": "STRING"},
+    "stages": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+        "name": {"type": "STRING"}, "build": {"type": "STRING"},
+        "files": {"type": "ARRAY", "items": {"type": "STRING"}}, "tests": {"type": "STRING"}},
+        "required": ["name", "build", "tests"]}}},
+    "required": ["title", "what", "structure", "rules", "stages"]}
+MAX_STAGES = 8
+DOC_DIR = "docs/rsi"
+DOC_MARK = re.compile(r"<!-- rsi-doc (\{.*\}) -->\s*$", re.S)
+
 Runner = Callable[[list, Path, int, dict], tuple[int, str]]  # command, cwd, timeout, env -> exit, output
 
 
@@ -240,7 +254,7 @@ class Engine:
                             f"{docs}\n\nRecent RSI runs:\n{history or '(none)'}\n\nPick the single most valuable "
                             "improvement a careful engineer could finish today, with tests: a real bug, a missing "
                             "piece of a feature, robustness, or a feature users of this kind of program expect. Not "
-                            "something done in the recent runs.", PICK, max_out=2000)
+                            "something done in the recent runs.", PICK)
         goal = str(got.get("goal", "")).strip()
         return Candidate("idea:" + hashlib.sha1(goal.lower().encode()).hexdigest()[:10], "idea", goal,
                          context=str(got.get("why", "")))
@@ -361,16 +375,73 @@ class Engine:
         self.save_state(outcome)
         return outcome
 
+    # ---- the deep doc: written before any code, then built one stage per round
+    @staticmethod
+    def doc_path(cid: str) -> str:
+        return f"{DOC_DIR}/" + re.sub(r"[^a-z0-9]+", "-", cid.lower()).strip("-")[:60] + ".md"
+
+    def load_doc(self, cid: str) -> Optional[dict]:
+        """The deep doc an earlier round wrote for this job (it's in the repository), with how many stages are done."""
+        try:
+            m = DOC_MARK.search((self.root / self.doc_path(cid)).read_text(encoding="utf-8"))
+            doc = json.loads(m.group(1)) if m else None
+        except (OSError, ValueError):
+            return None
+        if not isinstance(doc, dict) or doc.get("id") != cid or not doc.get("stages"):
+            return None
+        return doc
+
+    def write_doc(self, cand: Candidate, brief: str) -> dict:
+        got = self.llm.json(SYSTEM, f"{brief}\n\nBefore any code is written, write the deep doc for this task: the "
+                            "plan you and later rounds will build from. what: what it is and why, in plain words, "
+                            "and what the user will see. structure: the code structure: which modules, classes and "
+                            "functions to add or change, in which files, and how they connect to the existing code. "
+                            "rules: how the code must be written (this project's conventions, error handling, "
+                            "security, what must keep working). stages: the build in order, each small enough to "
+                            "finish and test in one round (one stage for a small task, at most "
+                            f"{MAX_STAGES}); for each, what to build, the files, and the tests that prove it works.",
+                            DOC)
+        stages = [{"name": str(x.get("name", ""))[:200], "build": str(x.get("build", ""))[:3000],
+                   "files": [str(f) for f in x.get("files") or []][:20], "tests": str(x.get("tests", ""))[:2000]}
+                  for x in (got.get("stages") or []) if isinstance(x, dict)][:MAX_STAGES]
+        if not stages:
+            raise LLMError("the deep doc had no build stages", "unreadable")
+        return {"id": cand.id, "goal": cand.goal[:1500], "title": str(got.get("title", ""))[:200],
+                "what": str(got.get("what", ""))[:6000], "structure": str(got.get("structure", ""))[:8000],
+                "rules": str(got.get("rules", ""))[:4000], "stages": stages, "done": 0}
+
+    @staticmethod
+    def render_doc(doc: dict) -> str:
+        lines = [f"# {doc['title'] or doc['goal'][:80]}", "", f"Job: `{doc['id']}`. Written by the RSI before any code; "
+                 "it builds one stage per round and ticks it off here.", "", "## What it is", "", doc["what"], "",
+                 "## Code structure", "", doc["structure"], "", "## How the code is written", "", doc["rules"], "",
+                 "## Build stages", ""]
+        for n, st in enumerate(doc["stages"], 1):
+            tick = "x" if n <= doc["done"] else " "
+            lines += [f"- [{tick}] **Stage {n}: {st['name']}**", f"  - Build: {st['build']}"]
+            if st["files"]:
+                lines.append("  - Files: " + ", ".join(f"`{f}`" for f in st["files"]))
+            lines.append(f"  - Tests: {st['tests']}")
+        body = "\n".join(lines).replace("-->", "-- >")
+        return body + "\n\n<!-- rsi-doc " + json.dumps(doc, ensure_ascii=False).replace("-->", "--\\u003e") + " -->\n"
+
     def build(self, cand: Candidate, repo_map: str, docs: str, before_tests: Counter) -> Outcome:
         out = Outcome("failed", candidate={"id": cand.id, "kind": cand.kind, "goal": cand.goal})
         head = git(self.root, "rev-parse", "HEAD").strip()
         brief = (f"Project: {self.cfg.product}: {self.cfg.description}\n\nTask: {cand.goal}\n\n{cand.context}\n\n"
                  f"Files ([protected] ones can't be changed):\n{repo_map}\n\n{docs}")
+        doc = self.load_doc(cand.id) or self.write_doc(cand, brief)
+        stage_no = doc["done"] + 1
+        stage = doc["stages"][stage_no - 1]
+        out.candidate["stage"] = f"{stage_no} of {len(doc['stages'])}"
+        brief += (f"\n\nThe deep doc for this task (the plan; follow its structure and rules):\n"
+                  f"{self.render_doc(doc).split('<!-- rsi-doc')[0]}\n\nThis round builds ONLY stage {stage_no} of "
+                  f"{len(doc['stages'])}: {stage['name']}. {stage['build']} Tests: {stage['tests']}")
         ext = ""
         if cand.scout and cand.scout.get("copyable"):
             ext = "\n\nTheir files you may ask to read (in external):\n" + "\n".join(cand.scout.get("files", [])[:400])
         ask = self.llm.json(SYSTEM, brief + ext + "\n\nWhich files of this project (and of theirs, if allowed) do "
-                            "you need to read to do the task well? At most 15 of each.", READ, max_out=2000)
+                            "you need to read to do the task well? At most 15 of each.", READ)
         reading = [str(p) for p in ask.get("read", [])][:15]
         external = ""
         if cand.scout and cand.scout.get("copyable"):
@@ -419,11 +490,14 @@ class Engine:
             if not problems:
                 diff = git(where, "diff", "--cached")
                 try:
-                    review = self.llm.json(SYSTEM, f"Task: {cand.goal}\n\nReview this change as a strict senior "
-                                           "engineer: real bugs, missing edge cases, tests that don't really prove "
-                                           "it works, security problems, broken existing behaviour. Approve only if "
-                                           f"it's ready to ship to users today.\n\n{diff[: budget // 2]}", REVIEW,
-                                           max_out=4000, temperature=0.0)
+                    review = self.llm.json(SYSTEM, f"Task: {cand.goal}\n\nThis change should build stage {stage_no} "
+                                           f"of the deep doc: {stage['name']}. {stage['build']}\nCode structure "
+                                           f"planned: {doc['structure'][:3000]}\nRules: {doc['rules'][:2000]}\n\n"
+                                           "Review this change as a strict senior engineer: real bugs, missing edge "
+                                           "cases, tests that don't really prove it works, security problems, broken "
+                                           "existing behaviour, and whether it builds that stage the way the doc "
+                                           "says. Approve only if it's ready to ship to users today.\n\n"
+                                           f"{diff[: budget // 2]}", REVIEW, temperature=0.0)
                 except LLMError as exc:
                     out.result, out.reason = "blocked", str(exc)
                     break
@@ -435,15 +509,16 @@ class Engine:
                            "\nFix all of these (the whole file content again)."
                 continue
             out.result, out.summary = "shipped", step["summary"] or cand.goal
-            out.commit = self.commit(where, cand, out, copied, head)
+            doc["done"] = stage_no
+            out.commit = self.commit(where, cand, out, copied, head, doc)
             break
         else:
             out.reason = f"no passing change after {self.cfg.max_attempts} tries"
         if out.result != "blocked":
-            self._record(cand.id, out.result == "shipped", out.commit)
+            self._record(cand.id, out.result == "shipped", out.commit if doc["done"] >= len(doc["stages"]) else "")
         return out
 
-    def commit(self, where: Path, cand: Candidate, out: Outcome, copied: list, head: str) -> str:
+    def commit(self, where: Path, cand: Candidate, out: Outcome, copied: list, head: str, doc: dict) -> str:
         if cand.scout and cand.scout.get("copyable") and copied:
             self._notice(where, cand.scout, copied)
         hist = where / ".rsi" / "history.jsonl"
@@ -453,11 +528,16 @@ class Engine:
                                 "kind": cand.kind, "goal": cand.goal[:300], "summary": out.summary[:500],
                                 "tries": len(out.attempts), "source": (cand.scout or {}).get("repo"),
                                 "models": sorted({c["model"] for c in getattr(self.llm, "log", [])})}) + "\n")
+        doc_file = where / self.doc_path(cand.id)
+        doc_file.parent.mkdir(parents=True, exist_ok=True)
+        doc_file.write_text(self.render_doc(doc), encoding="utf-8", newline="\n")
         git(where, "add", "-A")
-        msg = f"RSI: {out.summary.splitlines()[0][:72]}\n\n{cand.goal[:1500]}\n\nTries: {len(out.attempts)}. " \
+        last = doc["done"] >= len(doc["stages"])
+        msg = f"RSI: {out.summary.splitlines()[0][:72]}\n\n{cand.goal[:1500]}\n\nStage {doc['done']} of " \
+              f"{len(doc['stages'])} of {self.doc_path(cand.id)}. Tries: {len(out.attempts)}. " \
               "Full test suite passed and the second review approved it."
         if cand.issue:
-            msg += f"\n\nFixes #{cand.issue}"
+            msg += f"\n\nFixes #{cand.issue}" if last else f"\n\nPart of #{cand.issue}"
         if cand.scout:
             msg += f"\n\nIdea from https://github.com/{cand.scout['repo']} ({cand.scout['license'] or 'no licence'})"
         git(where, "commit", "-q", "-m", msg, env=RSI_AUTHOR)
