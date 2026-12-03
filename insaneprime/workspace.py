@@ -30,7 +30,7 @@ TEMPLATE = Path(__file__).with_name("template")
 FOLDERS = ("design/characters", "design/quests", "design/dialogue", "assets/source/blender", "assets/source/krita",
            "assets/source/material_maker", "assets/export/models", "assets/export/textures",
            "assets/export/materials", "game/assets", "notes", "docs", "jarvis")
-REQUIRED = (PROJECT_FILE, "game/project.godot", "game/scenes/main.tscn", "design/brief.md", "notes/tasks.json")
+REQUIRED = (PROJECT_FILE, "game/project.godot", "game/scenes/main.tscn", "game/scripts/insaneprime_bridge.gd", "design/brief.md", "notes/tasks.json")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _'&!.,-]{0,63}$")
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
 MAX_RECENT = 12
