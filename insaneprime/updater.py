@@ -193,10 +193,20 @@ class Updater:
     def _requirements(self, new: Path) -> None:
         names = ("requirements.txt", "requirements-dev.txt")  # dev: the tests that gate the update need pytest
         req = new / "requirements-dev.txt"
-        if not req.is_file() or all((self.root / "app" / n).is_file() and (new / n).is_file() and
-                                    (self.root / "app" / n).read_bytes() == (new / n).read_bytes() for n in names):
+        if not req.is_file() or all(_requirement_lines(self.root / "app" / n) == _requirement_lines(new / n) is not None
+                                    for n in names):
             return
         code, out = self.runner([self.python, "-m", "pip", "install", "--user", "--quiet",
                                  "--disable-pip-version-check", "-r", str(req)], new, 1800)
         if code != 0:
             raise updates.UpdateError(f"installing the new version's requirements failed: {out[-300:]}")
+
+
+def _requirement_lines(path: Path) -> Optional[list[str]]:
+    """What a requirements file asks for, ignoring line endings (a Windows checkout writes CRLF, the release zip
+    has LF), blank lines and comments. None if it's missing."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]

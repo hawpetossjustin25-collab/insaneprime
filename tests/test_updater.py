@@ -120,6 +120,21 @@ def test_changed_requirements_are_installed_before_the_tests(tmp_path):
     assert [c[0][1:4] for c in i.runs] == [["-m", "pip", "install"], ["-m", "pytest", "-q"]]
 
 
+def test_the_same_requirements_with_windows_line_endings_need_no_pip_run(tmp_path):
+    i = Install(tmp_path)
+    (i.app / "requirements.txt").write_bytes(b"PyQt6\r\n\r\n# the window\r\n")
+    (i.app / "requirements-dev.txt").write_bytes(b"-r requirements.txt\r\npytest\r\n")
+    state = i.updater(Release(package()), runner=i.runner()).step()
+    assert state["state"] == "staged" and [c[0][1:3] for c in i.runs] == [["-m", "pytest"]]
+
+
+def test_a_requirements_file_missing_from_the_installed_copy_is_installed(tmp_path):
+    i = Install(tmp_path)
+    (i.app / "requirements-dev.txt").unlink()
+    i.updater(Release(package()), runner=i.runner()).step()
+    assert [c[0][1:4] for c in i.runs][0] == ["-m", "pip", "install"]
+
+
 @pytest.mark.parametrize("files, top, why", [
     ({"../evil.py": "x"}, "", "unsafe path"),
     ({"/abs.py": "x"}, "", "unsafe path"),
