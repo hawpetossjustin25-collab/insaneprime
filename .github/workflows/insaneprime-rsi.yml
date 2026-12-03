@@ -4,7 +4,7 @@
 # runs the full suite again before publishing the release that installed copies update to. A run that can't pass
 # pushes nothing. The code Gemini writes only runs in jobs that can't write to the repository: `improve` (read
 # token, Gemini key) builds it, `verify` (no secrets) runs the full suite on it again, and only `ship`, which runs
-# nothing from the commit (git only), may push. Needs the GEMINI_API_KEY repository secret. Settings: .rsi.json; history: .rsi/history.jsonl.
+# nothing from the commit (git only), may push. Needs the GEMINI_API_KEY repository secret (GEMINI_API_KEY_2 optional); works on the .rsi.json days only. Settings: .rsi.json; history: .rsi/history.jsonl.
 name: InsanePrime RSI
 
 on:
@@ -69,6 +69,7 @@ jobs:
         shell: bash
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python -m rsi --state .rsi-state/state.json --report "$RUNNER_TEMP/rsi-report.json"
 

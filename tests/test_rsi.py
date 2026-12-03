@@ -402,3 +402,75 @@ def test_a_goal_whose_commit_never_reached_main_is_tried_again(repo, tmp_path):
     sh(repo, "reset", "-q", "--hard", start)  # the push was rejected: main never got it
     goals = [c.goal for c in make(repo, FakeLLM(), tmp_path).candidates((0, "")) if c.kind == "goal"]
     assert goals == ["Add subtraction"]
+
+
+def test_gemini_moves_to_the_next_key_when_one_is_out_of_quota():
+    seen = []
+
+    def http(method, url, body, headers):
+        key = headers["x-goog-api-key"]
+        if method == "GET":
+            return (429, b"{}") if key == "sk-first" else (200, json.dumps({"models": _models("gemini-2.5-flash")}).encode())
+        seen.append(key)
+        if key == "sk-first":
+            return 429, b"{}"
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": "{\"ok\": 1}"}]}}]}).encode()
+    g = llm.Gemini(["sk-first", "", "sk-second", "sk-first"], http=http, sleep=lambda s: None)
+    assert g.json("s", "p", {}) == {"ok": 1}
+    assert seen == ["sk-first", "sk-second"] and [e["key"] for e in g.log] == [1, 2]
+    assert "sk-" not in json.dumps(g.log)
+    with pytest.raises(llm.LLMError) as e:
+        llm.Gemini(["", ""])
+    assert e.value.kind == "off"
+
+
+def test_every_key_out_of_quota_on_every_model_ends_the_round():
+    def http(method, url, body, headers):
+        if method == "GET":
+            return 200, json.dumps({"models": _models("gemini-2.5-pro", "gemini-2.5-flash")}).encode()
+        return 429, b"{}"
+    g = llm.Gemini(["a", "b"], http=http, sleep=lambda s: None)
+    with pytest.raises(llm.LLMError) as e:
+        g.json("s", "p", {})
+    assert e.value.kind == "quota" and g.calls == 4
+
+
+def test_rsi_days_follow_the_repositorys_time_zone(tmp_path):
+    from datetime import datetime, timezone
+    cfg = config.load(ROOT)
+    assert cfg.days == ["mon", "tue", "wed", "thu", "fri"] and cfg.timezone == "America/Chicago"
+    # 03:00 UTC Saturday is still Friday evening in Chicago; 03:00 UTC Monday is Sunday evening there.
+    assert config.runs_today(cfg, datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)) == (True, "fri")
+    ok, why = config.runs_today(cfg, datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc))
+    assert not ok and "Sunday" in why and "America/Chicago" in why
+    weekend = config.Config("p", "d", ["x"], days=["sat", "sun"], timezone="America/Chicago")
+    assert config.runs_today(weekend, datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc))[0]
+    for bad in ({"days": ["monday"]}, {"days": []}, {"timezone": "Mars/Base"}):
+        (tmp_path / ".rsi.json").write_text(json.dumps({"product": "p", "description": "d", "test_command": ["x"],
+                                                       **bad}))
+        with pytest.raises(config.ConfigError):
+            config.load(tmp_path)
+
+
+def test_a_run_on_another_repositorys_day_rests_without_touching_gemini(tmp_path, monkeypatch):
+    from rsi import __main__ as cli
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".rsi.json").write_text(json.dumps({"product": "p", "description": "d", "test_command": ["x"],
+                                                "days": ["sat"], "timezone": "UTC"}))
+    monkeypatch.setattr(config, "runs_today", lambda cfg: (False, "this repository's RSI works on sat (UTC)"))
+    monkeypatch.setattr(llm, "Gemini", lambda *a, **kw: pytest.fail("Gemini was used on a resting day"))
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    report = tmp_path / "r.json"
+    assert cli.main(["--root", str(root), "--report", str(report), "--state", str(tmp_path / "s.json")]) == 0
+    got = json.loads(report.read_text())
+    assert got["result"] == "nothing" and "sat" in got["reason"]
+
+
+def test_the_rsi_job_gets_both_gemini_keys():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/insaneprime-rsi.yml").read_text())
+    env = next(s for s in wf["jobs"]["improve"]["steps"] if s.get("id") == "rsi")["env"]
+    assert env["GEMINI_API_KEY"] == "${{ secrets.GEMINI_API_KEY }}"
+    assert env["GEMINI_API_KEY_2"] == "${{ secrets.GEMINI_API_KEY_2 }}"

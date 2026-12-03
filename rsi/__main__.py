@@ -13,6 +13,13 @@ from rsi import config, llm, scout
 from rsi.engine import Engine, Outcome
 
 
+KEY_NAMES = ("GEMINI_API_KEY", "GEMINI_API_KEY_2")  # repository secrets, tried in this order
+
+
+class _Resting(Exception):
+    """Not this repository's day: the shared Gemini keys belong to another repository today."""
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m rsi")
     ap.add_argument("--root", default=".")
@@ -22,9 +29,14 @@ def main(argv=None) -> int:
     root = Path(args.root).resolve()
     cfg = config.load(root)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
+    today, why = config.runs_today(cfg)
+    keys = [os.environ.get(n, "") for n in KEY_NAMES]
     try:
-        brain = llm.Gemini(os.environ.get("GEMINI_API_KEY", ""), prefer=tuple(cfg.prefer_models),
-                           max_calls=cfg.max_calls)
+        if not today:
+            raise _Resting(why)
+        brain = llm.Gemini(keys, prefer=tuple(cfg.prefer_models), max_calls=cfg.max_calls)
+    except _Resting as exc:
+        outcome = Outcome("nothing", reason=str(exc))
     except llm.LLMError as exc:
         outcome = Outcome("blocked", reason=str(exc))
     else:
