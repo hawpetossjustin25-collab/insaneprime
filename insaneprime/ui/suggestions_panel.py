@@ -97,12 +97,16 @@ class SuggestionsPanel(QWidget):
             self._say("Click a suggestion that hasn't been sent yet first.", error=True)
             return False
         try:
-            self.box.remove(item.data(ROLE)["id"])
+            done = self.box.remove(item.data(ROLE)["id"])
         except InsanePrimeError as exc:
             self._say(str(exc), error=True)
             return False
         self.show_items(self.box.items())
-        self._say("Taken back.")
+        if done.get("pending"):
+            self._say("Taken back. It may have reached GitHub already, so the next check closes it there.")
+            self.sync()
+        else:
+            self._say("Taken back.")
         return True
 
     def sync(self, interactive: bool = False) -> bool:

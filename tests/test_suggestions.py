@@ -58,6 +58,9 @@ class FakeGitHub:
         m = re.fullmatch(r"/issues/(\d+)", path)
         if m and method == "GET":
             return 200, dict(self.issues[int(m.group(1)) - 1])
+        if m and method == "PATCH":
+            self.issues[int(m.group(1)) - 1].update(body)
+            return 200, dict(self.issues[int(m.group(1)) - 1])
         return 404, {"message": "Not Found"}
 
     def close(self, n, reason="completed"):
@@ -144,11 +147,75 @@ def test_an_old_suggestion_beyond_the_listed_issues_is_read_by_number(tmp_path, 
 
 
 def test_an_expired_sign_in_is_explained_and_nothing_is_lost(tmp_path, gh):
-    box = box_for(tmp_path, gh, token="old")
+    forgotten = []
+    box = SuggestionBox(tmp_path / "home", repo=REPO, http=gh, token=lambda interactive=False: "old",
+                        forget=forgotten.append)
     box.add("Add a minimap")
     r = box.sync()
     assert not r["ok"] and "sign in to GitHub again" in r["why"]
+    assert r["signed_in"] is False  # the tab shows Sign in to GitHub again
+    assert forgotten == ["old"]  # so GCM asks GitHub for a fresh login instead of handing back the dead one
     assert box.items()[0]["state"] == UNSENT
+
+
+def test_a_dead_login_is_dropped_from_gcm_but_an_environment_token_is_left_alone(monkeypatch):
+    run = FakeGit()
+    suggestions.forget_token("gho_dead", run=run)
+    [(cmd, kw)] = run.calls
+    assert cmd == ["git", "credential", "reject"] and "password=gho_dead" in kw["input"]
+    assert kw["env"]["GCM_INTERACTIVE"] == "never"
+    monkeypatch.setenv("INSANEPRIME_GITHUB_TOKEN", "env-token")
+    run2 = FakeGit()
+    suggestions.forget_token("env-token", run=run2)
+    assert run2.calls == []
+
+
+def test_without_git_installed_the_tab_says_what_to_install(tmp_path, gh, monkeypatch):
+    monkeypatch.setattr(suggestions.shutil, "which", lambda name: None)
+    box = SuggestionBox(tmp_path / "home", repo=REPO, http=gh)
+    box.add("Add fog")
+    r = box.sync()
+    assert not r["ok"] and not r["signed_in"] and "Git for Windows" in r["why"] and "git-scm.com" in r["why"]
+    assert box.items()[0]["error"] == suggestions.NO_GIT
+
+
+def test_taking_back_a_send_whose_answer_was_lost_closes_it_on_github(tmp_path, gh):
+    box = box_for(tmp_path, gh)
+    item = box.add("Add rain")
+    gh.fail_post_after_create = True
+    assert not box.sync()["ok"]
+    assert len(gh.issues) == 1 and box.items()[0]["state"] == UNSENT
+    r = box.remove(item["id"])
+    assert r["pending"] and box.items()[0]["words"] == "Being taken back"
+    assert box.sync()["ok"]
+    assert gh.issues[0]["state"] == "closed" and gh.issues[0]["state_reason"] == "not_planned"
+    assert box.items() == [] and len(gh.issues) == 1
+
+
+def test_a_suggestion_cant_be_taken_back_while_it_is_being_sent(tmp_path, gh):
+    box = box_for(tmp_path, gh)
+    item = box.add("Add snow")
+    with box._sync:
+        with pytest.raises(InsanePrimeError, match="being sent right now"):
+            box.remove(item["id"])
+    assert box.remove(item["id"]) == {"ok": True, "removed": item["id"], "pending": False}
+
+
+def test_the_tab_and_jarvis_share_one_sync_so_nothing_is_filed_twice(tmp_path, gh):
+    tab, jarvis = box_for(tmp_path, gh), box_for(tmp_path, gh)
+    assert tab._sync is jarvis._sync
+    tab.add("one")
+    slow = gh.__call__
+    results = []
+
+    def lagging(method, url, body, headers):
+        if method == "POST" and url.endswith("/issues"):
+            results.append(jarvis.sync())  # Jarvis sends while the tab's sync is mid-POST
+        return slow(method, url, body, headers)
+    tab._http = lagging
+    assert tab.sync()["ok"]
+    assert results and results[0].get("busy")
+    assert [i["title"] for i in gh.issues] == ["Suggestion: one"]
 
 
 def test_empty_long_and_taken_back_suggestions(tmp_path, gh):
