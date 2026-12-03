@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -105,16 +106,24 @@ def git(root: Path, *args: str, env: Optional[dict] = None) -> str:
     return p.stdout
 
 
-def count_tests(root: Path, cfg: Config) -> int:
+def test_names(root: Path, cfg: Config) -> Counter:
+    """Every test as (file, name), counted, in tracked and new files: a removed test is missed by name."""
     pat = re.compile(cfg.test_pattern, re.M)
-    n = 0
-    for path in git(root, "ls-files", "-z").split("\0"):
+    out: Counter = Counter()
+    files = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+    for path in dict.fromkeys(files):
         if path and cfg.is_test(path) and (root / path).is_file():
             try:
-                n += len(pat.findall((root / path).read_text(encoding="utf-8", errors="replace")))
+                text = (root / path).read_text(encoding="utf-8", errors="replace")
             except OSError:
-                pass
-    return n
+                continue
+            out.update((path, next(g for g in m.groups() if g) if any(m.groups()) else m.group(0))
+                       for m in pat.finditer(text))
+    return out
+
+
+def count_tests(root: Path, cfg: Config) -> int:
+    return sum(test_names(root, cfg).values())
 
 
 def _text_file(p: Path) -> bool:
@@ -156,12 +165,20 @@ class Engine:
         t = self.state["tries"].get(cid) or {}
         return t.get("failed", 0) >= FAIL_LIMIT and self.now() - t.get("last", 0) < COOL_DOWN_S
 
-    def _record(self, cid: str, ok: bool) -> None:
+    def _record(self, cid: str, ok: bool, commit: str = "") -> None:
         t = self.state["tries"].setdefault(cid, {"failed": 0})
         t["last"] = int(self.now())
         t["failed"] = 0 if ok else t.get("failed", 0) + 1
         if ok:
-            t["shipped"] = True
+            t["shipped"] = commit
+
+    def _on_main(self, cid: str) -> bool:
+        """A goal counts as done only once its commit really is in the history (a rejected push doesn't count)."""
+        sha = (self.state["tries"].get(cid) or {}).get("shipped")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return False
+        return subprocess.run(["git", "-C", str(self.root), "merge-base", "--is-ancestor", sha, "HEAD"],
+                              capture_output=True).returncode == 0
 
     # ---- the clean copy
     def fresh_copy(self) -> Path:
@@ -193,8 +210,7 @@ class Engine:
                                      context=i["body"], issue=i["number"]))
         for g in self.cfg.goals:
             out.append(Candidate("goal:" + hashlib.sha1(g.encode()).hexdigest()[:10], "goal", g))
-        return [c for c in out if not self._cooling(c.id) and not (c.kind == "goal" and self.state["tries"]
-                                                                    .get(c.id, {}).get("shipped"))]
+        return [c for c in out if not self._cooling(c.id) and not (c.kind == "goal" and self._on_main(c.id))]
 
     def scout_candidate(self) -> Optional[Candidate]:
         if not (self.scout and self.cfg.scout_queries):
@@ -298,7 +314,7 @@ class Engine:
             raise RejectedEdit(f"{rel} is a link")
         return rel
 
-    def gates(self, where: Path, cand: Candidate, before_tests: int) -> list[str]:
+    def gates(self, where: Path, cand: Candidate, before_tests: Counter) -> list[str]:
         """Checks that don't trust the LLM: protected files, test count, size, secrets."""
         problems = []
         status = git(where, "status", "--porcelain", "-z", "--untracked-files=all").split("\0")
@@ -313,17 +329,20 @@ class Engine:
             problems.append(f"the change is {lines} lines; the limit is {self.cfg.max_changed_lines}")
         if SECRET.search(git(where, "diff", "--cached")):
             problems.append("the change contains something that looks like a key or token")
-        after = count_tests(where, self.cfg)
-        if after < before_tests:
-            problems.append(f"tests went from {before_tests} to {after}; tests may never be removed")
-        elif after == before_tests and cand.kind != "tests":
+        names = test_names(where, self.cfg)
+        gone = before_tests - names
+        after, before = sum(names.values()), sum(before_tests.values())
+        if gone:
+            problems.append("tests may never be removed or renamed, but these are gone: " +
+                            ", ".join(f"{f}::{n}" for f, n in sorted(gone))[:600])
+        elif after == before and cand.kind != "tests":
             problems.append("the change adds no test that proves it works")
         return problems
 
     # ---- the run
     def run(self) -> Outcome:
         baseline = self.tests(self.root)
-        before_tests = count_tests(self.root, self.cfg)
+        before_tests = test_names(self.root, self.cfg)
         try:
             cands = self.candidates(baseline)
             where = self.fresh_copy()
@@ -342,7 +361,7 @@ class Engine:
         self.save_state(outcome)
         return outcome
 
-    def build(self, cand: Candidate, repo_map: str, docs: str, before_tests: int) -> Outcome:
+    def build(self, cand: Candidate, repo_map: str, docs: str, before_tests: Counter) -> Outcome:
         out = Outcome("failed", candidate={"id": cand.id, "kind": cand.kind, "goal": cand.goal})
         head = git(self.root, "rev-parse", "HEAD").strip()
         brief = (f"Project: {self.cfg.product}: {self.cfg.description}\n\nTask: {cand.goal}\n\n{cand.context}\n\n"
@@ -366,6 +385,7 @@ class Engine:
         for attempt in range(1, self.cfg.max_attempts + 1):
             if attempt > 1 and (attempt - 1) % self.cfg.fresh_every == 0:
                 self.fresh_copy()
+                copied = []
                 feedback += "\n(Starting again from the original code: earlier attempts kept failing.)"
             where = self.workdir
             budget = self._budget()
@@ -385,9 +405,10 @@ class Engine:
                 step["rejected"] = str(exc)
                 feedback = f"Your last answer was refused: {exc}. Fix that."
                 self.fresh_copy()
+                copied = []
                 continue
             reading = list(dict.fromkeys(reading + changed))
-            copied = [str(c) for c in edit.get("copied_from", []) or []]
+            copied = list(dict.fromkeys(copied + [str(c) for c in edit.get("copied_from", []) or []]))
             code, output = self.tests(where)
             step["tests_exit"] = code
             if code != 0:
@@ -419,7 +440,7 @@ class Engine:
         else:
             out.reason = f"no passing change after {self.cfg.max_attempts} tries"
         if out.result != "blocked":
-            self._record(cand.id, out.result == "shipped")
+            self._record(cand.id, out.result == "shipped", out.commit)
         return out
 
     def commit(self, where: Path, cand: Candidate, out: Outcome, copied: list, head: str) -> str:
