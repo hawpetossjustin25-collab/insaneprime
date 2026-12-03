@@ -293,10 +293,14 @@ class VoiceAgent:
             return True, f"I saved {s.file}, and Godot loads the game with no errors."
         problems = catalog._list(check.get("errors") or [check.get("error") or "the game didn't load"], 2)
         try:
-            drafts.undo(project, s.args["draft"], saved.get("backup"))
+            retry = not check.get("errors")  # Godot didn't test it (it failed to start): the change waits again
+            drafts.undo(project, s.args["draft"], saved.get("backup"), review_again=retry)
         except InsanePrimeError as exc:
             return False, f"I saved {s.file}, but Godot found problems: {problems}. I couldn't put it back: {exc}"
         ran.append({"call": "undo_change", "args": {"draft": s.args["draft"]}, "ok": True, "result": {}})
+        if retry:
+            return False, (f"I saved {s.file}, but Godot couldn't check it: {problems}. I put the old file back; the "
+                           "change is still in the list, so save it again once Godot works.")
         return False, (f"I saved {s.file}, but Godot found problems: {problems}. I put the old file back, so the "
                        "game works like before.")
 

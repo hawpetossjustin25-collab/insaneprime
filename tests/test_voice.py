@@ -502,7 +502,8 @@ def test_the_studio_has_the_talk_to_jarvis_tab(qapp, hub):
 
 
 # ---- review round 1
-@pytest.mark.parametrize("said", ["okay, don't do it", "ok don't", "sure, wait", "yes, cancel that", "go ahead and stop"])
+@pytest.mark.parametrize("said", ["okay, don't do it", "ok don't", "sure, wait", "yes, cancel that", "go ahead and stop",
+                                  "wait", "not now", "hold on", "not yet"])
 def test_a_yes_word_with_a_no_in_it_is_a_no(said):
     assert intents.answer(said) is False
 
@@ -724,5 +725,6 @@ def test_a_check_that_times_out_puts_the_old_file_back(hub, game, monkeypatch):
     a = agent_for(hub)
     a.handle("save that change")
     out = a.handle("yes")
-    assert "didn't finish" in out["say"] and "I put the old file back" in out["say"]
+    assert "didn't finish" in out["say"] and "I put the old file back" in out["say"] and "still in the list" in out["say"]
     assert path.read_text(encoding="utf-8") == before
+    assert [d["file"] for d in drafts.pending(game)] == ["game/scripts/player.gd"]  # can be saved again later

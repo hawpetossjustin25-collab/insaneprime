@@ -134,8 +134,9 @@ def apply(project: GameProject, draft_id: str) -> dict:
     return {"ok": True, "saved": rel, "backup": str(backup.relative_to(project.root)) if backup else None}
 
 
-def undo(project: GameProject, draft_id: str, backup: Optional[str]) -> dict:
-    """Puts back what a saved change replaced (its backup, or no file when the change made it)."""
+def undo(project: GameProject, draft_id: str, backup: Optional[str], review_again: bool = False) -> dict:
+    """Puts back what a saved change replaced (its backup, or no file when the change made it).
+    review_again puts the change back in the review list, e.g. when nothing could check it."""
     draft = load(project, draft_id)
     if draft["status"] != "applied":
         raise InsanePrimeError(f"draft {draft_id} is {draft['status']}, not saved, so there's nothing to put back")
@@ -152,7 +153,7 @@ def undo(project: GameProject, draft_id: str, backup: Optional[str]) -> dict:
         tmp.replace(target)
     else:
         target.unlink(missing_ok=True)
-    _mark(project, draft, "undone")
+    _mark(project, draft, "proposed" if review_again else "undone")
     log_activity(project.root, "undo_change", True, f"put back {rel}", draft=draft_id)
     return {"ok": True, "restored": rel}
 

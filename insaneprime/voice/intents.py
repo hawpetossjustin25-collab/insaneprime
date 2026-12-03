@@ -9,7 +9,8 @@ from insaneprime.voice.catalog import APPS, DESIGN_DOCS, WRITE_DESIGN
 
 YES = ("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "do it", "go ahead", "please do", "yes please", "correct",
        "affirmative", "go for it")
-NO = ("no", "nope", "cancel", "stop", "don't", "do not", "never mind", "nevermind", "forget it", "no thanks")
+NO = ("no", "nope", "cancel", "stop", "don't", "do not", "never mind", "nevermind", "forget it", "no thanks", "wait",
+      "hold on", "not now", "not yet", "hang on")
 WAKE = re.compile(r"^\s*(?:hey |ok |okay )?jarvis\b[\s,.:!]*", re.I)
 _APP = {"godot": "godot", "blender": "blender", "krita": "krita", "material maker": "material_maker",
         "materialmaker": "material_maker"}
