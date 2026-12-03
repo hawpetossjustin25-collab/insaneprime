@@ -124,6 +124,7 @@ class SuggestionBox:
         self.now = now
         self.commit = commit or (lambda: None)
         self._forget = forget
+        self._denied: Optional[str] = None  # a login GitHub refused (403): the next sign-in drops it first
         self._sync = _sync_lock(self.path)
 
     # ---- the local list
@@ -248,6 +249,9 @@ class SuggestionBox:
 
     def _sync_now(self, interactive: bool) -> dict:
         get = self._token or git_token
+        if interactive and self._denied:  # signing in again must not hand back the account GitHub just refused
+            (self._forget or forget_token)(self._denied)
+            self._denied = None
         token = get(interactive)
         items = self.items()
         if not token:
@@ -296,6 +300,8 @@ class SuggestionBox:
             signed_in = not isinstance(exc, SignedOut)
             if not signed_in and exc.dead:
                 (self._forget or forget_token)(token)
+            elif not signed_in:
+                self._denied = token
             for i in self.items():
                 if i["state"] == UNSENT:
                     self._update(i["id"], error=str(exc))

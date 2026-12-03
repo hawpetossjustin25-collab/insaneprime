@@ -198,6 +198,8 @@ def test_an_account_without_access_shows_sign_in_but_keeps_its_login(tmp_path):
     box.add("Add birds")
     r = box.sync()
     assert not r["ok"] and not r["signed_in"] and "owner's account" in r["why"] and forgotten == []
+    box.sync(interactive=True)  # Sign in: GCM must ask again instead of handing back the refused account
+    assert forgotten == ["tok"]
 
 
 def test_without_git_installed_the_tab_says_what_to_install(tmp_path, gh, monkeypatch):
