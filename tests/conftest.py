@@ -1,9 +1,18 @@
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def pytest_configure(config):
+    """CI and the RSI set INSANEPRIME_REQUIRE_GODOT=1: there a missing Godot is an error, not skipped Godot tests."""
+    if os.environ.get("INSANEPRIME_REQUIRE_GODOT") == "1":
+        from insaneprime.apps.locate import find_app
+        if not find_app("godot"):
+            raise pytest.UsageError("INSANEPRIME_REQUIRE_GODOT=1 but Godot 4.8 wasn't found (set INSANEPRIME_GODOT)")
 
 
 @pytest.fixture(autouse=True)

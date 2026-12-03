@@ -43,7 +43,7 @@ scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/packa
   tries, `max_attempts` in all), then gates (protected files, no tests removed, a new test required, size, secrets)
   and a second Gemini review. The `improve` job has only read access; the commit goes as a git bundle to `verify` (full suite, no secrets) and then `ship` (git only, never runs the commit's code) pushes it if main hasn't moved and starts the update workflow. A goal counts as done only when its commit is in main's history. Code may be
   copied only from PERMISSIVE licences, with the licence in `third_party/` and a line in `THIRD_PARTY_NOTICES.md`;
-  other projects give ideas only. Tests run with no keys or tokens in their environment. Needs the
+  other projects give ideas only. Tests run with no keys or tokens in their environment. CI and the RSI install the pinned Godot 4.8 (`scripts/install_godot.py`, SHA-512 checked) and set `INSANEPRIME_REQUIRE_GODOT=1`, so the real Godot tests run there instead of skipping. Needs the
   `GEMINI_API_KEY` repository secret, plus `GEMINI_API_KEY_2` (a model out of quota on one key is tried on the next).
   The two keys are shared out by day: InsanePrime's RSI works Monday to Friday (`.rsi.json` `days`, `timezone`
   America/Chicago); Justin's other repositories get Saturday and Sunday. A round on another day ends as "nothing". An owner issue's commit says "Part of #N" until its last stage ships, then "Fixes #N".

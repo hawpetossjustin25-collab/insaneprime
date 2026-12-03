@@ -2,7 +2,7 @@ extends Node
 
 var _client: StreamPeerTCP = StreamPeerTCP.new()
 var _port: int = 0
-var _token: str = ""
+var _token: String = ""
 var _connected: bool = false
 var _byte_buffer: PackedByteArray = PackedByteArray()
 var _queue: Array = []
@@ -26,7 +26,7 @@ func _process(_delta):
 	if status == StreamPeerTCP.STATUS_CONNECTED:
 		if not _connected:
 			_connected = true
-			_client.put_utf8_string(JSON.stringify({"token": _token}) + "\n")
+			_send({"token": _token})
 		
 		if _client.get_available_bytes() > 0:
 			var res = _client.get_data(_client.get_available_bytes())
@@ -48,6 +48,10 @@ func _process(_delta):
 			_process_queue()
 	elif _connected:
 		get_tree().quit()
+
+# One JSON object per line. put_utf8_string would put a 4-byte length in front, which isn't JSON.
+func _send(message: Dictionary) -> void:
+	_client.put_data((JSON.stringify(message) + "\n").to_utf8_buffer())
 
 func _process_queue():
 	_processing = true
@@ -78,7 +82,7 @@ func _handle_command(data: Dictionary):
 			ss.id = seq_id
 			result = ss
 	
-	_client.put_utf8_string(JSON.stringify(result) + "\n")
+	_send(result)
 
 func _get_where() -> Dictionary:
 	var player = _find_player(get_tree().root)
