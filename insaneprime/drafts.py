@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import uuid
+from typing import Optional
 from pathlib import Path
 
 from insaneprime.workspace import GameProject, InsanePrimeError, _now, log_activity, notes_path, safe_path
@@ -130,6 +131,26 @@ def apply(project: GameProject, draft_id: str) -> dict:
     _mark(project, draft, "applied")
     log_activity(project.root, "apply_change", True, f"saved {rel}", draft=draft_id)
     return {"ok": True, "saved": rel, "backup": str(backup.relative_to(project.root)) if backup else None}
+
+
+def undo(project: GameProject, draft_id: str, backup: Optional[str]) -> dict:
+    """Puts back what a saved change replaced (its backup, or no file when the change made it)."""
+    draft = load(project, draft_id)
+    if draft["status"] != "applied":
+        raise InsanePrimeError(f"draft {draft_id} is {draft['status']}, not saved, so there's nothing to put back")
+    rel, target = _check(project, draft["file"])
+    if backup:
+        src = (project.root / backup).resolve()
+        if project.root.resolve() / "notes" / "backups" not in src.parents or not src.is_file():
+            raise InsanePrimeError(f"the backup of {rel} isn't there, so it can't be put back")
+        tmp = target.with_name(target.name + ".jarvis-tmp")
+        shutil.copy2(src, tmp)
+        tmp.replace(target)
+    else:
+        target.unlink(missing_ok=True)
+    _mark(project, draft, "undone")
+    log_activity(project.root, "undo_change", True, f"put back {rel}", draft=draft_id)
+    return {"ok": True, "restored": rel}
 
 
 def reject(project: GameProject, draft_id: str) -> dict:

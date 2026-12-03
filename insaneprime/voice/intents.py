@@ -13,7 +13,14 @@ NO = ("no", "nope", "cancel", "stop", "don't", "do not", "never mind", "nevermin
 WAKE = re.compile(r"^\s*(?:hey |ok |okay )?jarvis\b[\s,.:!]*", re.I)
 _APP = {"godot": "godot", "blender": "blender", "krita": "krita", "material maker": "material_maker",
         "materialmaker": "material_maker"}
-_NUM = {"five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "sixty": 60}
+_ONES = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
+_TEENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+          "seventeen": 17, "eighteen": 18, "nineteen": 19}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+         "ninety": 90}
+_WORD_NUM = (r"(?:(?:" + "|".join(_TENS) + r")(?:[- ](?:" + "|".join(_ONES) + r"))?|"
+             + "|".join(list(_TEENS) + list(_ONES)) + r"|a hundred|one hundred)")
+_NEGATED = re.compile(r"\b(?:don'?t|do not|not|never ?mind|cancel|stop|forget it|wait)\b")
 
 
 def clean(text: str) -> str:
@@ -34,17 +41,27 @@ def answer(text: str) -> Optional[bool]:
         return None
     if t in NO or any(t.startswith(n + " ") for n in NO if n not in ("no",)) or re.match(r"^no\b(?! problem)", t):
         return False
+    if _NEGATED.search(t):  # "okay, don't do it" is a no, whatever it starts with
+        return False
     if t in YES or any(t.startswith(y + " ") for y in YES):
         return True
     return None
 
 
 def _seconds(text: str) -> Optional[int]:
-    m = re.search(r"\b(\d{1,3}|" + "|".join(_NUM) + r") ?(?:seconds?|secs?)\b", text, re.I)
+    m = re.search(r"\b(\d{1,3}|" + _WORD_NUM + r") ?(?:seconds?|secs?)\b", text, re.I)
     if not m:
         return None
-    v = m.group(1).lower()
-    return max(3, min(120, int(v) if v.isdigit() else _NUM[v]))
+    return max(3, min(120, _number(m.group(1).lower())))
+
+
+def _number(v: str) -> int:
+    if v.isdigit():
+        return int(v)
+    if v.endswith("hundred"):
+        return 100
+    words = re.split(r"[- ]", v)
+    return sum(_TENS.get(w) or _TEENS.get(w) or _ONES.get(w, 0) for w in words)
 
 
 def _call(call: str, **args) -> dict:
@@ -70,6 +87,15 @@ def match(text: str) -> Optional[list[dict]]:
     if m:
         name = m.group(1).strip(" \"'")
         return [_call("new_game", name=name[:80], idea=(m.group(2) or "").strip())] if name else None
+    m = re.match(r"^(?:add (?:a )?task|remind me to|put on (?:the|my) list)[:,]? (.+)$", t, re.I)
+    if m:
+        return [_call("tell", text=m.group(1), kind="task")]
+    m = re.match(r"^(?:suggest|suggestion|send (?:a |this )?suggestion)[:,]? (.+)$", t, re.I)
+    if m:
+        return [_call("suggest", text=m.group(1))]
+    if re.search(r"\bplay[- ]?test (?:reports?|results?)\b|\b(?:last|latest|recent|old|past|previous) play[- ]?tests?\b"
+                 r"|\bplay[- ]?tests? (?:i|we) (?:did|ran|had)\b", low):
+        return [_call("playtests")]
     if re.search(r"\bplay[- ]?test", low):
         return [_call("playtest", seconds=_seconds(low))]
     if re.search(r"\b(?:check|test) (?:my|the|this) game\b", low):
@@ -101,12 +127,6 @@ def match(text: str) -> Optional[list[dict]]:
                  r"(?: doc(?:ument)?)?\b(.*)$", t, re.I)
     if m and ("design" in low or m.group(1).lower() != "art"):
         return [_call(WRITE_DESIGN, file=f"design/{m.group(1).lower()}.md", goal=t)]
-    m = re.match(r"^(?:add (?:a )?task|remind me to|put on (?:the|my) list)[:,]? (.+)$", t, re.I)
-    if m:
-        return [_call("tell", text=m.group(1), kind="task")]
-    m = re.match(r"^(?:suggest|suggestion|send (?:a |this )?suggestion)[:,]? (.+)$", t, re.I)
-    if m:
-        return [_call("suggest", text=m.group(1))]
     return None
 
 

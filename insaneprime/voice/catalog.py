@@ -9,6 +9,7 @@ from typing import Callable
 from insaneprime.control import CHANGE, OUTSIDE, READ
 
 WRITE_DESIGN = "write_design"  # voice only: Jarvis writes a design document as a reviewed change (JarvisLink.write)
+CHANGE_GAME = "change_game"  # voice only: Jarvis rewrites a script or scene as a reviewed change (JarvisLink.write_game)
 DESIGN_DOCS = ("brief", "story", "world", "characters", "quests", "levels", "art", "sound")
 APPS = ("godot", "blender", "krita", "material_maker")
 
@@ -44,6 +45,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(WRITE_DESIGN, ("game", "file", "goal"), ("file", "goal"), "Jarvis writes a design document "
            f"(design/<{'|'.join(DESIGN_DOCS)}>.md) from the goal. It becomes a change to review; nothing is saved.",
            "have Jarvis write {file} for {game} (you review it before it's saved)"),
+    Action(CHANGE_GAME, ("game", "file", "goal"), ("file", "goal"), "Jarvis rewrites one game script "
+           "(game/scripts/<name>.gd) or scene (game/scenes/<name>.tscn) for the goal, e.g. jump higher, a darker cave, "
+           "a bridge in the level. Pick the file from game_files. It becomes a change to review; when it's saved Godot "
+           "checks the game and the old file comes back if it breaks.",
+           "have Jarvis change {file} in {game} (you review it before it's saved)"),
     Action("apply_change", ("game", "draft"), ("draft",), "Saves a waiting change (draft id or \"latest\"); the "
            "old file is backed up.", "save the change to {file}"),
     Action("reject_change", ("game", "draft"), ("draft",), "Throws away a waiting change (draft id or \"latest\").",
@@ -66,7 +72,7 @@ APP_LABELS = {"godot": "Godot", "blender": "Blender", "krita": "Krita", "materia
 
 def level(controller, name: str) -> str:
     """READ, CHANGE or OUTSIDE, from the controller itself (write_design changes files, so it's CHANGE)."""
-    if name == WRITE_DESIGN:
+    if name in (WRITE_DESIGN, CHANGE_GAME):
         return CHANGE
     return controller.calls[name][2]
 
@@ -136,6 +142,7 @@ SUMMARIES: dict[str, Callable[[dict], str]] = {
     "new_game": lambda r: f"I made {r.get('name', 'the game')}. It has a starter level you can run now.",
     "tell": lambda r: "I added it to the Tell Jarvis list.",
     WRITE_DESIGN: lambda r: (f"Jarvis wrote a change to {r.get('file')}. Look at it, then say save it or throw it away."),
+    CHANGE_GAME: lambda r: (f"Jarvis wrote a change to {r.get('file')}. Look at it, then say save it or throw it away."),
     "apply_change": lambda r: f"I saved {r.get('saved')}.",
     "reject_change": lambda r: f"I threw away the change to {r.get('rejected')}.",
     "save_plan": lambda r: f"I added {r.get('added', 0)} steps to the task list.",

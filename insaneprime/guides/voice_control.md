@@ -10,8 +10,10 @@ InsanePrime runs them and reads out what really happened.
   play-testing the game (Godot runs the game's own code). Jarvis says what he's about to do; the author says yes or no.
 - **Nothing is saved without review:** Jarvis writes design documents as changes. "Save that change" saves the
   newest one after a yes; the old file is backed up.
-- **What Jarvis can't do by voice yet:** edit scripts, scenes or models directly. For "make the cave darker" or
-  "add a bridge here", add a task to the Tell Jarvis list (tell) or update the design (write_design), and say so.
+- **Changing the game:** "make the player jump higher" or "make the cave darker" is change_game on one script
+  (game/scripts/*.gd) or scene (game/scenes/*.tscn) from game_files. Jarvis writes the whole new file as a change
+  to review. When the author saves it, Godot loads the game; if that finds errors the old file is put back at once
+  and Jarvis says what broke. Models and textures can't be changed by voice: add a task for those (tell).
 - **New game:** "make a new game called <name> about <idea>". The idea goes in design/brief.md.
 - **Typical loop:** describe the game -> new_game -> write_design brief -> plan -> run_game -> playtest -> fix
   what the report found -> repeat.

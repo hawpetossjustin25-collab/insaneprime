@@ -149,6 +149,7 @@ class VoicePanel(QWidget):
         if self.keep_box.isChecked() or self._closed:
             return False
         self.speaker.stop()
+        self._deaf_until = 0.0
         if self.listener.start(once=True):
             self.talk_btn.setEnabled(False)
             self._set_status("Listening... say what you want.")
@@ -159,7 +160,7 @@ class VoicePanel(QWidget):
         if on:
             self.talk_btn.setEnabled(False)
             if self.listener.start(once=False):
-                self._set_status("Listening. Start with \"Jarvis\", like \"Jarvis, run my game\".")
+                self._set_status("Listening. Start with \"Jarvis\", like \"Jarvis, run my game\" or \"Jarvis, yes\".")
             else:
                 self.keep_box.setChecked(False)
         else:
@@ -198,8 +199,8 @@ class VoicePanel(QWidget):
             return
         if woke and rest:
             self.send(rest)
-        elif self.agent.waiting() and time.monotonic() - self._asked_at < ANSWER_S and intents.answer(heard) is not None:
-            self.send(heard)
+        elif self.agent.waiting() and time.monotonic() - self._asked_at < ANSWER_S and intents.answer(heard) is False:
+            self.send(heard)  # a bare "no" from anyone is safe; a yes has to start with "Jarvis"
 
     # ---- view ---------------------------------------------------------------------------------------------
     def _add(self, who: str, text: str) -> None:

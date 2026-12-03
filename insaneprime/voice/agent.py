@@ -18,7 +18,8 @@ from insaneprime import drafts, plan
 from insaneprime.jarvis_link import JarvisNotConnected
 from pathlib import Path
 from insaneprime.voice import catalog, intents
-from insaneprime.voice.catalog import ACTIONS, APPS, DESIGN_DOCS, WRITE_DESIGN
+from insaneprime.jarvis_link import GAME_DIRS, GAME_EXT
+from insaneprime.voice.catalog import ACTIONS, APPS, CHANGE_GAME, DESIGN_DOCS, WRITE_DESIGN
 from insaneprime.workspace import InsanePrimeError
 
 log = logging.getLogger(__name__)
@@ -36,8 +37,9 @@ VOICE_SYSTEM = (
     "the open game. Use no calls when the author is only talking, or asks something the state already answers. "
     f"At most {MAX_CALLS} calls. InsanePrime runs them and tells the author what really happened, so never say an "
     "action is done; actions that change something wait for the author's yes, so say what you are about to do. "
-    "You can't edit scripts, scenes or models by voice yet: for changes like that use tell (a task) or write_design, "
-    "and say so.")
+    "To change how the game plays or looks, use change_game on the right file from game_files (one file per call; "
+    "scripts in game/scripts, levels in game/scenes). Models and textures can't be changed by voice: use tell (a task) "
+    "for those, and say so.")
 
 
 class PlanError(ValueError):
@@ -161,12 +163,16 @@ class VoiceAgent:
         note = (" " + " ".join(problems)) if problems else ""
         if not steps:
             return self._reply(heard, ((say + note).strip() or "I'm not sure what to do with that."), source=source)
-        if any(s.needs_yes(self.controller) for s in steps):
-            self.pending = Pending(steps)
-            ask = "; then ".join(self._describe(s) for s in steps)
-            lead = f"{say} " if say else ""
-            return self._reply(heard, f"{lead}{note.strip() + ' ' if note else ''}Should I {ask}? Say yes or no.".strip(),
-                               source=source, waiting=self.waiting())
+        first = next((i for i, s in enumerate(steps) if s.needs_yes(self.controller)), None)
+        if first is not None:
+            ran, spoken = self._run(steps[:first]) if first else ([], "")  # reads before the first change run now
+            if ran and not ran[-1]["ok"]:
+                return self._reply(heard, " ".join(x for x in (say, note.strip(), spoken) if x), source=source, ran=ran)
+            self.pending = Pending(steps[first:])
+            ask = "; then ".join(self._describe(s) for s in steps[first:])
+            said = " ".join(x for x in (say, note.strip(), spoken) if x)
+            return self._reply(heard, f"{said + ' ' if said else ''}Should I {ask}? Say yes or no.",
+                               source=source, waiting=self.waiting(), ran=ran)
         ran, spoken = self._run(steps)
         return self._reply(heard, " ".join(x for x in (say, note.strip(), spoken) if x), source=source, ran=ran)
 
@@ -179,7 +185,7 @@ class VoiceAgent:
 
     def _step(self, raw: dict) -> Step:
         name = raw.get("call")
-        if name not in ACTIONS or (name != WRITE_DESIGN and name not in self.controller.calls):
+        if name not in ACTIONS or (name not in (WRITE_DESIGN, CHANGE_GAME) and name not in self.controller.calls):
             raise InsanePrimeError(f"(I don't have an action called {name}.)")
         a = ACTIONS[name]
         given = raw.get("args") if isinstance(raw.get("args"), dict) else {}
@@ -195,6 +201,8 @@ class VoiceAgent:
                     continue
             elif isinstance(v, (str, int, float)):
                 args[k] = str(v).strip()[:4000]
+        if "game" in a.args and not args.get("game") and self.controller.hub.last_project is not None:
+            args["game"] = self.controller.hub.last_project.name  # a yes later still means this game, not whichever is open then
         missing = [k for k in a.required if k not in args]
         if missing:
             raise InsanePrimeError(f"({name} needs {', '.join(missing)}.)")
@@ -206,6 +214,8 @@ class VoiceAgent:
             if doc not in DESIGN_DOCS:
                 raise InsanePrimeError(f"(Design documents are {', '.join(DESIGN_DOCS)}.)")
             args["file"] = file = f"design/{doc}.md"
+        if name == CHANGE_GAME:
+            args["file"] = file = self._game_file(args)
         if name in ("apply_change", "reject_change", "change"):
             args["draft"], file = self._draft(args)
         return Step(name, args, file)
@@ -224,8 +234,26 @@ class VoiceAgent:
                 raise InsanePrimeError(f"There's no waiting change {want}.")
         return d["id"], d["file"]
 
+    def _game_file(self, args: dict) -> str:
+        """game/scripts/player.gd, or just "player.gd" / "player" when only one of the game's files has that name."""
+        want = args["file"].replace("\\", "/").strip().lstrip("/")
+        if want.startswith(GAME_DIRS) and want.lower().endswith(GAME_EXT) and ".." not in want.split("/"):
+            return want
+        project = self.controller._g(args.get("game", ""))
+        name = want.rsplit("/", 1)[-1].lower()
+        found = sorted({str(f.relative_to(project.root)).replace("\\", "/") for d in GAME_DIRS
+                        for f in (project.root / d).rglob("*") if f.suffix.lower() in GAME_EXT
+                        and name in (f.name.lower(), f.stem.lower())})
+        if len(found) != 1:
+            raise InsanePrimeError(f"(Which file? {project.name} has " + (", ".join(found) if found else
+                                   "no script or scene called " + want) + ".)")
+        return found[0]
+
     def _describe(self, s: Step) -> str:
-        return catalog.describe(s.call, s.args, self._game_name(s.args.get("game", "")), s.file)
+        said = catalog.describe(s.call, s.args, self._game_name(s.args.get("game", "")), s.file)
+        if s.call == "apply_change" and s.file.startswith(GAME_DIRS):
+            said += " and have Godot check the game (the old file comes back if it breaks)"
+        return said
 
     def _game_name(self, game: str = "") -> str:
         try:
@@ -240,18 +268,41 @@ class VoiceAgent:
             result = self._one(s)
             ok = not (isinstance(result, dict) and result.get("ok") is False)
             ran.append({"call": s.call, "args": s.args, "ok": ok, "result": result})
-            said.append(catalog.summary(s.call, result))
+            if ok and s.call == "apply_change" and s.file.startswith(GAME_DIRS):
+                ok, text = self._check_saved(s, result, ran)
+                said.append(text)
+            else:
+                said.append(catalog.summary(s.call, result))
             if not ok:
                 break
         return ran, " ".join(said)
 
+    def _check_saved(self, s: Step, saved: dict, ran: list) -> tuple[bool, str]:
+        """A saved script or scene: Godot loads the game, and a change that breaks it is put back at once."""
+        game = s.args.get("game", "")
+        check = self.controller.call("check_game", {"game": game} if game else {}, by="voice")
+        ran.append({"call": "check_game", "args": {}, "ok": bool(check.get("ok")), "result": check})
+        if check.get("ok"):
+            return True, f"I saved {s.file}, and Godot loads the game with no errors."
+        if "errors" not in check:  # Godot couldn't run at all: the change stays, unchecked
+            return True, f"I saved {s.file}, but I couldn't check it: {check.get('error', 'Godot did not run')}."
+        problems = catalog._list(check.get("errors") or ["the game didn't load"], 2)
+        try:
+            drafts.undo(self.controller._g(game), s.args["draft"], saved.get("backup"))
+        except InsanePrimeError as exc:
+            return False, f"I saved {s.file}, but Godot found problems: {problems}. I couldn't put it back: {exc}"
+        ran.append({"call": "undo_change", "args": {"draft": s.args["draft"]}, "ok": True, "result": {}})
+        return False, (f"I saved {s.file}, but Godot found problems: {problems}. I put the old file back, so the "
+                       "game works like before.")
+
     def _one(self, s: Step) -> dict:
-        if s.call != WRITE_DESIGN:
+        if s.call not in (WRITE_DESIGN, CHANGE_GAME):
             return self.controller.call(s.call, s.args, by="voice")
         if self.link is None:
             return {"ok": False, "error": "Jarvis isn't connected, so he can't write it now."}
+        write = self.link.write if s.call == WRITE_DESIGN else self.link.write_game
         try:
-            return self.link.write(self.controller._g(s.args.get("game", "")), s.args["file"], s.args["goal"])
+            return write(self.controller._g(s.args.get("game", "")), s.args["file"], s.args["goal"])
         except InsanePrimeError as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -282,6 +333,8 @@ class VoiceAgent:
                                      for d in drafts.pending(p)[-5:]]
             st["next_steps"] = [s["title"] for s in plan.plan(p)["steps"][:5]]
             st["running"] = bool(hub.status(p).get("running"))
+            st["game_files"] = sorted(str(f.relative_to(p.root)).replace("\\", "/") for d in GAME_DIRS
+                                      for f in (p.root / d).rglob("*") if f.suffix.lower() in GAME_EXT)[:40]
         except (InsanePrimeError, OSError, KeyError) as exc:
             st["note"] = f"couldn't read everything: {exc}"
         return st

@@ -20,6 +20,7 @@ from insaneprime.voice.agent import MAX_CALLS, VoiceAgent, parse_plan, PlanError
 from insaneprime.voice.catalog import ACTIONS, WRITE_DESIGN
 from insaneprime.voice.speech import HELPER, SpeechListener
 from insaneprime.workspace import StudioHub, activity
+from tests.test_insaneprime import GODOT, needs_godot
 
 
 @pytest.fixture
@@ -54,6 +55,10 @@ class Brain:
         self.wrote.append((rel, goal))
         return {**drafts.propose(project, rel, "# Brief\nPirates.\n", f"Jarvis: {goal}"), "ai_made": True}
 
+    def write_game(self, project, rel, goal):
+        self.wrote.append((rel, goal))
+        return {**drafts.propose(project, rel, self.answers.pop(0), f"Jarvis: {goal}"), "ai_made": True}
+
 
 def agent_for(hub, brain=None):
     return VoiceAgent(Controller(hub), brain, guide="guide text")
@@ -63,7 +68,7 @@ def agent_for(hub, brain=None):
 def test_every_voice_action_is_a_control_call_with_the_same_args_and_level():
     c = Controller(StudioHub(Path("/nonexistent-home"), start=lambda *a, **k: None))
     for name, a in ACTIONS.items():
-        if name == WRITE_DESIGN:
+        if name in (WRITE_DESIGN, catalog.CHANGE_GAME):
             assert catalog.level(c, name) == CHANGE
             continue
         assert name in c.calls, name
@@ -240,7 +245,7 @@ def test_the_brains_unknown_actions_and_args_never_run(hub, game, started):
         {"call": "propose_change", "args": {"file": "game/scripts/player.gd", "content": "OS.execute()"}},
         {"call": "plan", "args": {"game": "", "shell": "rm -rf /"}}]}))
     out = agent_for(hub, brain).handle("do something odd")
-    assert [r["call"] for r in out["ran"]] == ["plan"] and out["ran"][0]["args"] == {}
+    assert [r["call"] for r in out["ran"]] == ["plan"] and out["ran"][0]["args"] == {"game": "Zombie Mall"}
     assert "delete_everything" in out["say"] and "propose_change" in out["say"]
     assert started == []
 
@@ -470,7 +475,12 @@ def test_talk_and_keep_listening(qapp, hub, game):
     panel.relay.speech.emit({"heard": "Jarvis, add a task: paint the walls", "confidence": 0.9})
     wait_qt(qapp, lambda: panel.yes_btn.isEnabled())
     panel._deaf_until = 0
-    panel.relay.speech.emit({"heard": "yes", "confidence": 0.9})  # a bare yes right after he asked counts
+    panel.relay.speech.emit({"heard": "yes", "confidence": 0.9})  # anyone nearby could say a bare yes: ignored
+    qapp.processEvents()
+    time.sleep(0.2)
+    qapp.processEvents()
+    assert not work.queue(game)["waiting"] and panel.yes_btn.isEnabled()
+    panel.relay.speech.emit({"heard": "Jarvis, yes", "confidence": 0.9})
     wait_qt(qapp, lambda: work.queue(game)["waiting"])
     panel.relay.speech.emit({"stopped": True})  # the helper died while keep listening is on: it restarts
     qapp.processEvents()
@@ -489,3 +499,147 @@ def test_the_studio_has_the_talk_to_jarvis_tab(qapp, hub):
     assert "Talk to Jarvis" in tabs and studio.voice.agent.controller is studio.controller
     assert studio.controller.box is studio.suggestions.box
     studio.shutdown()
+
+
+# ---- review round 1
+@pytest.mark.parametrize("said", ["okay, don't do it", "ok don't", "sure, wait", "yes, cancel that", "go ahead and stop"])
+def test_a_yes_word_with_a_no_in_it_is_a_no(said):
+    assert intents.answer(said) is False
+
+
+@pytest.mark.parametrize("said, seconds", [("play-test it for twenty five seconds", 25),
+                                           ("play-test it for twenty-five seconds", 25),
+                                           ("play test for ninety seconds", 90), ("playtest it for 45 seconds", 45),
+                                           ("play-test it for eleven seconds", 11)])
+def test_spoken_numbers_of_seconds(said, seconds):
+    assert intents.match(said) == [{"call": "playtest", "args": {"seconds": seconds}}]
+
+
+def test_a_task_or_report_that_mentions_a_play_test_isnt_a_play_test():
+    assert intents.match("add a task: play-test the tutorial") == [
+        {"call": "tell", "args": {"text": "play-test the tutorial", "kind": "task"}}]
+    assert intents.match("suggest: run play-tests faster") == [{"call": "suggest", "args": {"text": "run play-tests faster"}}]
+    for said in ("show me the last play-test report", "what were the play-test results", "the play-tests we did"):
+        assert intents.match(said) == [{"call": "playtests", "args": {}}], said
+
+
+def test_a_yes_goes_to_the_game_it_was_asked_about(hub, game):
+    a = agent_for(hub)
+    assert a.handle("add a task: paint the walls")["waiting"]
+    other = hub.create("Pirate Cove")  # the author switches games before answering
+    assert hub.last_project.name == "Pirate Cove"
+    a.handle("yes")
+    assert [t["title"] for t in work.queue(game)["waiting"]] == ["paint the walls"]
+    assert not work.queue(other)["waiting"]
+
+
+def test_reads_before_a_change_run_at_once_and_a_no_keeps_them(hub, game, started):
+    brain = Brain(json.dumps({"say": "", "calls": [{"call": "status", "args": {}},
+                                                   {"call": "open_godot", "args": {}}]}))
+    a = agent_for(hub, brain)
+    out = a.handle("how is it going and then open the editor")
+    assert [r["call"] for r in out["ran"]] == ["status"] and out["waiting"] == ["open Zombie Mall in Godot"]
+    assert out["say"].endswith("Should I open Zombie Mall in Godot? Say yes or no.")
+    assert a.handle("no")["say"] == "OK, I won't." and not started
+
+
+def test_talk_hears_right_after_interrupting_jarvis(qapp, hub, game):
+    from insaneprime.ui.voice_panel import VoicePanel
+    panel = VoicePanel(agent_for(hub), speaker=FakeSpeaker(), listener=FakeListener)
+    panel._deaf_until = time.monotonic() + 60  # Jarvis was in the middle of a long reply
+    assert panel.talk()
+    panel.relay.speech.emit({"heard": "what's next", "confidence": 0.9})
+    wait_qt(qapp, lambda: "Next for Zombie Mall" in panel.log.toPlainText())
+    panel.shutdown()
+
+
+# ---- changing the game's scripts and scenes
+BROKEN = "extends CharacterBody3D\n\nfunc _physics_process(delta: float) -> void:\n\tvelocity.y = = 4.0\n"
+
+
+def test_jarvis_changes_a_script_as_a_change_to_review(hub, game):
+    brain = Brain(json.dumps({"say": "", "calls": [{"call": "change_game",
+                                                    "args": {"file": "player", "goal": "jump higher"}}]}), BROKEN)
+    a = agent_for(hub, brain)
+    before = (game.root / "game/scripts/player.gd").read_text(encoding="utf-8")
+    out = a.handle("make the player jump higher")
+    assert out["waiting"] == ["have Jarvis change game/scripts/player.gd in Zombie Mall (you review it before it's saved)"]
+    out = a.handle("yes")
+    assert out["say"].startswith("Jarvis wrote a change to game/scripts/player.gd")
+    assert brain.wrote == [("game/scripts/player.gd", "jump higher")]
+    assert (game.root / "game/scripts/player.gd").read_text(encoding="utf-8") == before
+    assert a.handle("save that change")["waiting"] == [
+        "save the change to game/scripts/player.gd and have Godot check the game (the old file comes back if it breaks)"]
+
+
+@pytest.mark.parametrize("file", ["game/project.godot", "../x.gd", "design/brief.md", "game/scripts/nothing_here.gd.txt",
+                                  "nothing_here"])
+def test_only_the_games_scripts_and_scenes_can_be_changed(hub, game, file):
+    brain = Brain(json.dumps({"say": "", "calls": [{"call": "change_game", "args": {"file": file, "goal": "x"}}]}))
+    out = agent_for(hub, brain).handle("change it")
+    assert not out["waiting"] and not brain.wrote
+
+
+def test_the_real_link_refuses_other_files_and_sends_the_games_files(hub, game, tmp_path):
+    sent = []
+
+    def post(url, data, timeout, headers):
+        sent.append(json.loads(data))
+        payload = {"status": "success", "results": [{"text": "extends Node3D\n", "model": "gemini-test"}]}
+        return type("R", (), {"status_code": 200, "json": lambda self_: payload})()
+
+    (tmp_path / "jarvis").mkdir()
+    (tmp_path / "jarvis" / KEY_FILE).write_text("nx_key")
+    link = JarvisLink(tmp_path / "jarvis", post=post, get=lambda *a, **k: None)
+    from insaneprime.workspace import InsanePrimeError
+    for bad in ("game/project.godot", "design/brief.md", "game/scripts/../../x.gd"):
+        with pytest.raises(InsanePrimeError):
+            link.write_game(game, bad, "x")
+    out = link.write_game(game, "game/scripts/player.gd", "jump higher")
+    assert out["file"] == "game/scripts/player.gd" and not sent == []
+    text = json.dumps(sent[0])
+    assert "game/scenes/main.tscn" in text and "GDScript 2.0" in text and "game/project.godot" in text
+
+
+def test_undo_puts_back_the_old_file_or_removes_a_new_one(hub, game):
+    old = (game.root / "game/scripts/player.gd").read_text(encoding="utf-8")
+    d = drafts.propose(game, "game/scripts/player.gd", "extends Node\n", "x")
+    saved = drafts.apply(game, d["draft"])
+    drafts.undo(game, d["draft"], saved.get("backup"))
+    assert (game.root / "game/scripts/player.gd").read_text(encoding="utf-8") == old
+    assert drafts.load(game, d["draft"])["status"] == "undone"
+    n = drafts.propose(game, "game/scripts/extra.gd", "extends Node\n", "x")
+    drafts.undo(game, n["draft"], drafts.apply(game, n["draft"]).get("backup"))
+    assert not (game.root / "game/scripts/extra.gd").exists()
+    from insaneprime.workspace import InsanePrimeError
+    with pytest.raises(InsanePrimeError):
+        drafts.undo(game, n["draft"], None)
+
+
+@needs_godot
+def test_a_saved_script_that_breaks_the_game_is_put_back_by_itself(tmp_path):
+    hub = StudioHub(tmp_path / "home", find=lambda a: GODOT if a == "godot" else None,
+                    default_parent=tmp_path / "games", start=lambda cmd, cwd, **kw: None)
+    game = hub.create("Zombie Mall")
+    path = game.root / "game/scripts/player.gd"
+    before = path.read_text(encoding="utf-8")
+    brain = Brain(json.dumps({"say": "", "calls": [{"call": "change_game",
+                                                    "args": {"file": "player.gd", "goal": "jump higher"}}]}),
+                  BROKEN,
+                  json.dumps({"say": "", "calls": [{"call": "change_game",
+                                                    "args": {"file": "player.gd", "goal": "jump higher"}}]}),
+                  before.replace("extends", "# Jumps higher now.\nextends", 1))
+    a = agent_for(hub, brain)
+    a.handle("make the player jump higher")
+    a.handle("yes")
+    a.handle("save that change")
+    out = a.handle("yes")
+    assert "Godot found problems" in out["say"] and "I put the old file back" in out["say"], out["say"]
+    assert path.read_text(encoding="utf-8") == before
+    assert [r["call"] for r in out["ran"]] == ["apply_change", "check_game", "undo_change"]
+    a.handle("make the player jump higher")
+    a.handle("yes")
+    a.handle("save that change")
+    out = a.handle("yes")
+    assert out["say"] == "I saved game/scripts/player.gd, and Godot loads the game with no errors.", out["say"]
+    assert "# Jumps higher now." in path.read_text(encoding="utf-8")

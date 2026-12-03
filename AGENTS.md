@@ -73,4 +73,7 @@ purpose `chat`) with the catalog, `guides/voice_control.md` and the current stat
 (known actions and args only, at most 3). Reads run at once; change and outside actions wait for a spoken or
 clicked yes, held in code. Results are said from the real result (`catalog.summary`). Every action goes through
 `control.Controller.call(..., by="voice")`. A new control call needs a catalog entry to be usable by voice; the test
-checks catalog args and levels match the controller. Tests: tests/test_voice.py.
+checks catalog args and levels match the controller. `change_game` has Jarvis rewrite one game/scripts/*.gd or
+game/scenes/*.tscn (`JarvisLink.write_game`) as a reviewed change; saving such a change by voice runs `check_game`
+and `drafts.undo` puts the old file back when Godot finds errors. In Keep listening only "Jarvis, yes" approves
+(a bare no still cancels). Tests: tests/test_voice.py.
