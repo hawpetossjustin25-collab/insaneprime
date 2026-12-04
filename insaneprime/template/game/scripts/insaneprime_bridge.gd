@@ -49,7 +49,6 @@ func _process(_delta):
 	elif _connected:
 		get_tree().quit()
 
-# One JSON object per line. put_utf8_string would put a 4-byte length in front, which isn't JSON.
 func _send(message: Dictionary) -> void:
 	_client.put_data((JSON.stringify(message) + "\n").to_utf8_buffer())
 
@@ -69,23 +68,28 @@ func _handle_command(data: Dictionary):
 	match cmd:
 		"pause":
 			get_tree().paused = true
-			result.ok = true
+			result["ok"] = true
 		"resume":
 			get_tree().paused = false
-			result.ok = true
+			result["ok"] = true
 		"where":
 			var where = _get_where()
-			where.id = seq_id
+			where["id"] = seq_id
 			result = where
 		"screenshot":
 			var ss = await _take_screenshot(args.get("path", "user://screenshot.png"))
-			ss.id = seq_id
+			ss["id"] = seq_id
 			result = ss
+		"autoplay":
+			var enabled_val = args.get("enabled", false)
+			if has_node("/root/Autoplay"):
+				get_node("/root/Autoplay").enabled = enabled_val
+				result["ok"] = true
 	
 	_send(result)
 
 func _get_where() -> Dictionary:
-	var player = _find_player(get_tree().root)
+	var player = get_tree().get_first_node_in_group("player") as CharacterBody3D
 	var cam = get_viewport().get_camera_3d()
 	var pos = [0.0, 0.0, 0.0]
 	var facing = [0.0, 0.0, 1.0]
@@ -102,8 +106,8 @@ func _get_where() -> Dictionary:
 		var to = from + cam.project_ray_normal(center) * 100.0
 		var query = PhysicsRayQueryParameters3D.create(from, to)
 		var hit = space_state.intersect_ray(query)
-		if hit:
-			node_under = str(hit.collider.name)
+		if hit and hit.has("collider"):
+			node_under = str(hit["collider"].name)
 			
 	return {
 		"ok": true,
@@ -112,14 +116,6 @@ func _get_where() -> Dictionary:
 		"scene": get_tree().current_scene.scene_file_path if get_tree().current_scene else "",
 		"node_under": node_under
 	}
-
-func _find_player(node: Node) -> CharacterBody3D:
-	if node is CharacterBody3D:
-		return node
-	for child in node.get_children():
-		var p = _find_player(child)
-		if p: return p
-	return null
 
 func _take_screenshot(path: String) -> Dictionary:
 	var dir = path.get_base_dir()

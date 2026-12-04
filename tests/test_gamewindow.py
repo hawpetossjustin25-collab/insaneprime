@@ -30,7 +30,7 @@ def test_gamerun_cli_args(tmp_path):
     args = captured_args[0]
     assert "godot.exe" in args
     assert "--windowed" in args
-    assert args[args.index("--resolution") + 1] == "1024x768"  # Godot 4's own size option
+    assert args[args.index("--resolution") + 1] == "1024x768"
     assert "--rendering-method" in args
     assert "gl_compatibility" in args
     assert "--insaneprime-port" in args
@@ -137,5 +137,57 @@ def test_bridge_integration(tmp_path):
         
         resp = run.command("resume")
         assert resp and resp["ok"]
+    finally:
+        run.stop()
+
+@needs_godot
+def test_autoplay_integration(tmp_path):
+    hub = StudioHub(tmp_path / "jarvis", default_parent=tmp_path / "games")
+    p = hub.create("AutoplayTest")
+    
+    run = GameRun(GODOT, p.game_dir)
+    run.start(headless=True)
+    
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline and not run._conn:
+            time.sleep(0.1)
+        
+        if not run._conn:
+            pytest.fail("Godot bridge didn't connect")
+            
+        # Get initial position
+        resp = run.command("where")
+        assert resp and resp["ok"]
+        pos1 = resp["pos"]
+        
+        # Enable autoplay
+        resp = run.command("autoplay", {"enabled": True})
+        assert resp and resp["ok"]
+        
+        # Wait for movement
+        time.sleep(2.0)
+        
+        resp = run.command("where")
+        assert resp and resp["ok"]
+        pos2 = resp["pos"]
+        
+        # Player should have moved
+        dist = sum((a - b)**2 for a, b in zip(pos1, pos2))**0.5
+        assert dist > 0.1, f"Player didn't move: {pos1} -> {pos2}"
+        
+        # Disable autoplay
+        resp = run.command("autoplay", {"enabled": False})
+        assert resp and resp["ok"]
+        
+        resp = run.command("where")
+        pos3 = resp["pos"]
+        time.sleep(0.5)
+        resp = run.command("where")
+        pos4 = resp["pos"]
+        
+        # Should be stopped
+        dist_stopped = sum((a - b)**2 for a, b in zip(pos3, pos4))**0.5
+        assert dist_stopped < 0.05
     finally:
         run.stop()
