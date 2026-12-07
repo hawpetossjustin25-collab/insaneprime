@@ -21,6 +21,9 @@ sky_material = SubResource("Sky_mat")
 background_mode = 2
 sky = SubResource("Sky_main")
 ambient_light_source = 3
+tonemap_mode = 3
+glow_enabled = true
+adjustment_enabled = true
 
 [node name="Main" type="Node3D"]
 
@@ -30,6 +33,7 @@ environment = SubResource("Environment_main")
 [node name="Sun" type="DirectionalLight3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.707107, 0.707107, 0, -0.707107, 0.707107, 0, 10, 0)
 shadow_enabled = true
+directional_shadow_blend_splits = true
 
 [node name="Floor" type="StaticBody3D" parent="."]
 

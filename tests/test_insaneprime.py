@@ -317,6 +317,32 @@ def test_real_godot_reports_a_broken_script(tmp_path):
     assert activity(p.root)[-1]["ok"] is False
 
 
+def test_template_world_environment(hub):
+    template_scene = Path(__file__).parent.parent / "insaneprime" / "template" / "game" / "scenes" / "main.tscn"
+    assert template_scene.is_file()
+    game = hub.create("Env Test Game")
+    game_scene = game.root / "game" / "scenes" / "main.tscn"
+    assert game_scene.is_file()
+
+    for scene_file in (template_scene, game_scene):
+        text = scene_file.read_text(encoding="utf-8")
+        assert '[sub_resource type="ProceduralSkyMaterial" id="Sky_mat"]' in text
+        assert '[sub_resource type="Sky" id="Sky_main"]' in text
+        assert 'sky_material = SubResource("Sky_mat")' in text
+        assert '[sub_resource type="Environment" id="Environment_main"]' in text
+        assert "background_mode = 2" in text
+        assert 'sky = SubResource("Sky_main")' in text
+        assert "ambient_light_source = 3" in text
+        assert "tonemap_mode = 3" in text
+        assert "glow_enabled = true" in text
+        assert "adjustment_enabled = true" in text
+        assert '[node name="WorldEnvironment" type="WorldEnvironment" parent="."]' in text
+        assert 'environment = SubResource("Environment_main")' in text
+        assert '[node name="Sun" type="DirectionalLight3D" parent="."]' in text
+        assert "shadow_enabled = true" in text
+        assert "directional_shadow_blend_splits = true" in text
+
+
 # ---- reviewed changes
 def test_a_change_is_only_a_diff_until_it_is_applied_with_a_backup(game):
     brief = game.root / "design/brief.md"
