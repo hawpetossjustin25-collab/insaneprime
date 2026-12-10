@@ -112,6 +112,30 @@ class GameProject:
         return {"name": self.name, "folder": str(self.root), "id": self.id, "godot_project": self.godot_project,
                 "target_godot": self.target_godot, "created": self.created_utc}
 
+    def get_playtest_reports(self) -> list:
+        return get_playtest_reports(self)
+
+
+Workspace = GameProject
+
+
+def get_playtest_reports(project: GameProject) -> list:
+    """Retrieves existing play-test reports from notes/playtests/ in chronological order."""
+    from insaneprime.playtest import _folder, PlaytestReport
+    folder = _folder(project)
+    out = []
+    if not folder.is_dir():
+        return out
+    for f in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            out.append(PlaytestReport({**data, "id": f.stem}))
+    out.sort(key=lambda r: (r.get("at") or r.id))
+    return out
+
 
 def _fill(text: str, name: str, idea: str) -> str:
     return text.replace("__GAME_NAME__", name).replace("__GAME_IDEA__", idea or "Not written yet.")
@@ -381,10 +405,13 @@ class StudioHub:
             d = project.root / rel
             return sum(1 for f in d.rglob("*") if f.is_file()) if d.is_dir() else 0
         run = self.runs.get(project.id)
+        from insaneprime import playtest
+        latest_pt = playtest.latest(project)
         return {**project.summary(),
                 "files": {"design": count("design"), "source_art": count("assets/source"),
                           "exports": count("assets/export"), "game": count("game")},
                 "running": bool(run and run["process"].poll() is None),
+                "latest_playtest": latest_pt,
                 "activity": activity(project.root, 8)}
 
     def open_godot(self, project: GameProject, scene: str = "") -> dict:

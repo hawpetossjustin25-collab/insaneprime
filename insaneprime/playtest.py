@@ -11,9 +11,10 @@ import math
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from insaneprime.apps.proc import run as run_app
 from insaneprime.workspace import GameProject, InsanePrimeError, log_activity, notes_path
@@ -51,88 +52,203 @@ var pressed := ""
 var finished := false
 
 func _find_player(n: Node) -> Node3D:
-\tif n is CharacterBody3D:
-\t\treturn n
-\tfor c in n.get_children():
-\t\tvar p := _find_player(c)
-\t\tif p != null:
-\t\t\treturn p
-\treturn null
+	if n is CharacterBody3D:
+		return n
+	for c in n.get_children():
+		var p := _find_player(c)
+		if p != null:
+			return p
+	return null
 
 func _finish(report: Dictionary) -> void:
-\tif finished:
-\t\treturn
-\tfinished = true
-\tif pressed != "":
-\t\tInput.action_release(pressed)
-\tprint("__MARK__", JSON.stringify(report))
-\tquit(0)
+	if finished:
+		return
+	finished = true
+	if pressed != "":
+		Input.action_release(pressed)
+	print("__MARK__", JSON.stringify(report))
+	quit(0)
 
 func _initialize() -> void:
-\tvar path: String = ProjectSettings.get_setting("application/run/main_scene", "")
-\tif path == "":
-\t\t_finish({"loaded": false, "error": "the game has no main scene"})
-\t\treturn
-\tvar packed = load(path)
-\tif packed == null:
-\t\t_finish({"loaded": false, "error": "the main scene " + path + " didn't load"})
-\t\treturn
-\tvar scene: Node = packed.instantiate()
-\troot.add_child(scene)
-\tcurrent_scene = scene
-\tnodes = scene.find_children("*", "", true, false).size() + 1
-\tplayer = _find_player(scene)
-\tif player != null:
-\t\tstart = player.global_position
-\tlast = Time.get_ticks_usec()
+	var path: String = ProjectSettings.get_setting("application/run/main_scene", "")
+	if path == "":
+		_finish({"loaded": false, "error": "the game has no main scene"})
+		return
+	var packed = load(path)
+	if packed == null:
+		_finish({"loaded": false, "error": "the main scene " + path + " didn't load"})
+		return
+	var scene: Node = packed.instantiate()
+	root.add_child(scene)
+	current_scene = scene
+	nodes = scene.find_children("*", "", true, false).size() + 1
+	player = _find_player(scene)
+	if player != null:
+		start = player.global_position
+	last = Time.get_ticks_usec()
 
 func _drive() -> void:
-\tvar have := []
-\tfor a in ACTIONS:
-\t\tif InputMap.has_action(a):
-\t\t\thave.append(a)
-\tif have.is_empty():
-\t\treturn
-\tvar segment := int(max(1, TOTAL / have.size()))
-\tvar want: String = have[min(have.size() - 1, frame / segment)]
-\tif want != pressed:
-\t\tif pressed != "":
-\t\t\tInput.action_release(pressed)
-\t\tInput.action_press(want)
-\t\tpressed = want
-\tif InputMap.has_action("jump"):
-\t\tif frame % segment == segment / 2:
-\t\t\tInput.action_press("jump")
-\t\telif frame % segment == segment / 2 + 2:
-\t\t\tInput.action_release("jump")
+	var have := []
+	for a in ACTIONS:
+		if InputMap.has_action(a):
+			have.append(a)
+	if have.is_empty():
+		return
+	var segment := int(max(1, TOTAL / have.size()))
+	var want: String = have[min(have.size() - 1, frame / segment)]
+	if want != pressed:
+		if pressed != "":
+			Input.action_release(pressed)
+		Input.action_press(want)
+		pressed = want
+	if InputMap.has_action("jump"):
+		if frame % segment == segment / 2:
+			Input.action_press("jump")
+		elif frame % segment == segment / 2 + 2:
+			Input.action_release("jump")
 
 func _process(_delta: float) -> bool:
-\tif finished:
-\t\treturn true
-\tvar now := Time.get_ticks_usec()
-\tif frame > 0:
-\t\ttimes.append((now - last) / 1000.0)
-\tlast = now
-\tframe += 1
-\t_drive()
-\tif player != null and is_instance_valid(player):
-\t\tvar p := player.global_position
-\t\tlowest = min(lowest, p.y)
-\t\thighest = max(highest, p.y)
-\t\tfarthest = max(farthest, Vector2(p.x - start.x, p.z - start.z).length())
-\tif frame >= TOTAL:
-\t\tvar missing := []
-\t\tfor a in ACTIONS + ["jump"]:
-\t\t\tif not InputMap.has_action(a):
-\t\t\t\tmissing.append(a)
-\t\t_finish({"loaded": true, "scene": current_scene.scene_file_path, "frames": frame, "frame_ms": times,
-\t\t\t"nodes": nodes, "player": player != null and is_instance_valid(player),
-\t\t\t"player_name": str(player.name) if player != null and is_instance_valid(player) else "",
-\t\t\t"start_y": start.y, "lowest_y": lowest if player != null else 0.0,
-\t\t\t"highest_y": highest if player != null else 0.0, "moved_m": farthest, "missing_actions": missing})
-\t\treturn true
-\treturn false
+	if finished:
+		return true
+	var now := Time.get_ticks_usec()
+	if frame > 0:
+		times.append((now - last) / 1000.0)
+	last = now
+	frame += 1
+	_drive()
+	if player != null and is_instance_valid(player):
+		var p := player.global_position
+		lowest = min(lowest, p.y)
+		highest = max(highest, p.y)
+		farthest = max(farthest, Vector2(p.x - start.x, p.z - start.z).length())
+	if frame >= TOTAL:
+		var missing := []
+		for a in ACTIONS + ["jump"]:
+			if not InputMap.has_action(a):
+				missing.append(a)
+		_finish({"loaded": true, "scene": current_scene.scene_file_path, "frames": frame, "frame_ms": times,
+			"nodes": nodes, "player": player != null and is_instance_valid(player),
+			"player_name": str(player.name) if player != null and is_instance_valid(player) else "",
+			"start_y": start.y, "lowest_y": lowest if player != null else 0.0,
+			"highest_y": highest if player != null else 0.0, "moved_m": farthest, "missing_actions": missing})
+		return true
+	return false
 """
+
+
+@dataclass
+class PlaytestComparison:
+    first: bool = False
+    previous: Optional[str] = None
+    new_errors: list[str] = field(default_factory=list)
+    fixed_errors: list[str] = field(default_factory=list)
+    slower: bool = False
+    performance_delta: float = 0.0
+    summary: str = ""
+
+    @property
+    def perf_delta(self) -> float:
+        return self.performance_delta
+
+    def to_dict(self) -> dict:
+        return {
+            "first": self.first,
+            "previous": self.previous,
+            "new_errors": self.new_errors,
+            "fixed_errors": self.fixed_errors,
+            "slower": self.slower,
+            "performance_delta": self.performance_delta,
+            "summary": self.summary,
+        }
+
+    def items(self):
+        return self.to_dict().items()
+
+    def keys(self):
+        return self.to_dict().keys()
+
+    def values(self):
+        return self.to_dict().values()
+
+    def __getitem__(self, key: str):
+        if hasattr(self, key):
+            return getattr(self, key)
+        if key == "perf_delta":
+            return self.performance_delta
+        raise KeyError(key)
+
+    def get(self, key: str, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+
+class PlaytestReport:
+    def __init__(self, data: Optional[dict] = None, **kwargs):
+        if data is None:
+            data = kwargs
+        else:
+            data = dict(data)
+            data.update(kwargs)
+        self.data = data
+        self.id = data.get("id", "")
+        self.schema_version = data.get("schemaVersion", 1)
+        self.at = data.get("at", "")
+        self.seconds = data.get("seconds", 0)
+        self.frames = data.get("frames", 0)
+        self.loaded = data.get("loaded", False)
+        self.scene = data.get("scene", "")
+        self.nodes = data.get("nodes", 0)
+        self.frame_ms = data.get("frame_ms") or {}
+        self.player = data.get("player") or {}
+        self.missing_actions = data.get("missing_actions") or []
+        self.errors = data.get("errors") or []
+        self.issues = data.get("issues") or []
+        self.ok = data.get("ok", True)
+        self.exit = data.get("exit", 0)
+        self.compared = data.get("compared")
+
+    def to_dict(self) -> dict:
+        out = dict(self.data)
+        out.update({
+            "id": self.id,
+            "schemaVersion": self.schema_version,
+            "at": self.at,
+            "seconds": self.seconds,
+            "frames": self.frames,
+            "loaded": self.loaded,
+            "scene": self.scene,
+            "nodes": self.nodes,
+            "frame_ms": self.frame_ms,
+            "player": self.player,
+            "missing_actions": self.missing_actions,
+            "errors": self.errors,
+            "issues": self.issues,
+            "ok": self.ok,
+            "exit": self.exit,
+        })
+        if self.compared:
+            out["compared"] = self.compared.to_dict() if isinstance(self.compared, PlaytestComparison) else self.compared
+        return out
+
+    def items(self):
+        return self.to_dict().items()
+
+    def keys(self):
+        return self.to_dict().keys()
+
+    def values(self):
+        return self.to_dict().values()
+
+    def __getitem__(self, key: str):
+        return self.to_dict()[key]
+
+    def get(self, key: str, default=None):
+        return self.to_dict().get(key, default)
+
+    def compare(self, previous: Optional[Union[PlaytestReport, dict]]) -> PlaytestComparison:
+        return compare(self, previous)
 
 
 def _now() -> str:
@@ -200,29 +316,104 @@ def build_report(raw: Optional[dict], output: str, exit_code: int, seconds: int)
             "missing_actions": missing, "errors": errors, "issues": issues, "ok": not issues, "exit": exit_code}
 
 
-def compare(report: dict, previous: Optional[dict]) -> dict:
+def _normalize_error(err: str) -> str:
+    """Normalizes an error message by stripping line numbers to handle line number shifts."""
+    return re.sub(r':\d+|line \d+', ':<line>', str(err))
+
+
+def compare(report: Union[dict, PlaytestReport], previous: Optional[Union[dict, PlaytestReport]]) -> PlaytestComparison:
+    if isinstance(report, PlaytestReport):
+        rep_errors = list(report.errors or [])
+        rep_loaded = report.loaded
+        rep_frame_ms = report.frame_ms or {}
+        rep_ok = report.ok
+    else:
+        rep_errors = list(report.get("errors") or [])
+        rep_loaded = report.get("loaded", False)
+        rep_frame_ms = report.get("frame_ms") or {}
+        rep_ok = report.get("ok", True)
+
     if not previous:
-        return {"first": True, "new_errors": report["errors"], "fixed_errors": [], "slower": False,
-                "summary": "first play-test of this game"}
-    before, now = set(previous.get("errors") or []), set(report["errors"])
-    new = sorted(now - before)
-    fixed = sorted(before - now) if report.get("loaded") else []  # a run that never got going fixed nothing
-    a, b = (previous.get("frame_ms") or {}).get("avg"), report["frame_ms"]["avg"]
-    slower = bool(a and b and b > a * SLOWER and b - a >= SLOWER_MS)
-    was_ok = bool(previous.get("ok"))
+        return PlaytestComparison(
+            first=True,
+            previous=None,
+            new_errors=list(rep_errors),
+            fixed_errors=[],
+            slower=False,
+            performance_delta=0.0,
+            summary="first play-test of this game",
+        )
+
+    if isinstance(previous, PlaytestReport):
+        prev_errors = list(previous.errors or [])
+        prev_at = previous.at
+        prev_frame_ms = previous.frame_ms or {}
+        was_ok = previous.ok
+    else:
+        prev_errors = list(previous.get("errors") or [])
+        prev_at = previous.get("at", "")
+        prev_frame_ms = previous.get("frame_ms") or {}
+        was_ok = previous.get("ok", True)
+
+    # Multiset matching based on normalized error strings so duplicate errors aren't dropped
+    prev_used = [False] * len(prev_errors)
+    prev_norms = [_normalize_error(e) for e in prev_errors]
+
+    new_errors = []
+    for err in rep_errors:
+        norm = _normalize_error(err)
+        matched = False
+        for idx, p_norm in enumerate(prev_norms):
+            if not prev_used[idx] and p_norm == norm:
+                prev_used[idx] = True
+                matched = True
+                break
+        if not matched:
+            new_errors.append(err)
+
+    fixed_errors = []
+    if rep_loaded:
+        for idx, used in enumerate(prev_used):
+            if not used:
+                fixed_errors.append(prev_errors[idx])
+
+    a = (prev_frame_ms or {}).get("avg")
+    b = (rep_frame_ms or {}).get("avg")
+
+    if a and b and isinstance(a, (int, float)) and isinstance(b, (int, float)) and a > 0:
+        performance_delta = round(((b - a) / a) * 100.0, 2)
+    else:
+        performance_delta = 0.0
+
+    slower = bool(a and b and (performance_delta > 10.0 or (b > a * SLOWER and b - a >= SLOWER_MS)))
+
     parts = []
-    if new:
-        parts.append(f"{len(new)} new error{'s' if len(new) != 1 else ''}")
-    if fixed:
-        parts.append(f"{len(fixed)} error{'s' if len(fixed) != 1 else ''} fixed")
+    if new_errors:
+        parts.append(f"{len(new_errors)} new error{'s' if len(new_errors) != 1 else ''}")
+    if fixed_errors:
+        parts.append(f"{len(fixed_errors)} error{'s' if len(fixed_errors) != 1 else ''} fixed")
     if slower:
         parts.append(f"slower: {b} ms a frame, was {a} ms")
-    if report["ok"] and not was_ok:
+    elif performance_delta < 0:
+        parts.append(f"{abs(performance_delta):g}% faster")
+    elif performance_delta > 0:
+        parts.append(f"{performance_delta:g}% slower")
+    if rep_ok and not was_ok:
         parts.append("it passes now")
-    elif was_ok and not report["ok"]:
+    elif was_ok and not rep_ok:
         parts.append("it passed last time and fails now")
-    return {"first": False, "previous": previous.get("at"), "new_errors": new, "fixed_errors": fixed,
-            "slower": slower, "summary": "; ".join(parts) or "same as last time"}
+
+    summary = "; ".join(parts) or "same as last time"
+
+    return PlaytestComparison(
+        first=False,
+        previous=prev_at,
+        new_errors=new_errors,
+        fixed_errors=fixed_errors,
+        slower=slower,
+        performance_delta=performance_delta,
+        summary=summary,
+    )
 
 
 def reports(project: GameProject, limit: int = 10) -> list[dict]:
@@ -243,12 +434,21 @@ def latest(project: GameProject) -> Optional[dict]:
     return got[0] if got else None
 
 
-def _save(project: GameProject, report: dict) -> str:
+def _save(project: GameProject, report: Union[dict, PlaytestReport]) -> str:
     folder = _folder(project)
     folder.mkdir(parents=True, exist_ok=True)
     stamp = _now()
     tmp = folder / f"{stamp}.json.tmp"
-    tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    rep_dict = report.to_dict() if isinstance(report, PlaytestReport) else dict(report)
+    save_data = {}
+    for k, v in rep_dict.items():
+        if isinstance(v, PlaytestComparison):
+            save_data[k] = v.to_dict()
+        elif isinstance(v, PlaytestReport):
+            save_data[k] = v.to_dict()
+        else:
+            save_data[k] = v
+    tmp.write_text(json.dumps(save_data, indent=2), encoding="utf-8")
     tmp.replace(folder / f"{stamp}.json")
     for old in sorted(folder.glob("*.json"))[:-KEEP]:
         old.unlink(missing_ok=True)

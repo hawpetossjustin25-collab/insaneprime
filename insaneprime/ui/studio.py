@@ -8,7 +8,7 @@ import html
 import logging
 import threading
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -63,8 +63,6 @@ class NewGameDialog(QDialog):
         d = QFileDialog.getExistingDirectory(self, "Where should the game folder go?", self.folder.text())
         if d:
             self.folder.setText(d)
-
-
 
 
 class AskJarvisDialog(QDialog):
@@ -361,9 +359,17 @@ class InsanePrimeTab(QWidget):
         if st is None:
             return
         f = st["files"]
+        pt = st.get("latest_playtest")
+        pt_info = ""
+        if pt:
+            ok = pt.get("ok") if isinstance(pt, dict) else getattr(pt, "ok", True)
+            cmp_ = (pt.get("compared") if isinstance(pt, dict) else getattr(pt, "compared", None)) or {}
+            sum_text = cmp_.get("summary", "") if isinstance(cmp_, dict) else getattr(cmp_, "summary", "")
+            status_str = "passed" if ok else "failed"
+            pt_info = f" &nbsp; Play-test: <b>{status_str}</b> ({html.escape(sum_text)})"
         self.header.setText(f"<b>{html.escape(st['name'])}</b> &nbsp; {html.escape(st['folder'])}<br>"
                             f"{f['design']} design files, {f['source_art']} source art, {f['exports']} exports, "
-                            f"{len(data['tasks'])} tasks" + (" &nbsp; <b>running</b>" if st["running"] else ""))
+                            f"{len(data['tasks'])} tasks{pt_info}" + (" &nbsp; <b>running</b>" if st["running"] else ""))
         if not self.view.toPlainText() or self.view.property("activity"):
             self._show_activity(st["activity"])
 
@@ -625,17 +631,58 @@ class InsanePrimeTab(QWidget):
         self.voice.shutdown()
 
 
-def report_html(r: dict) -> str:
+def report_html(r: Union[dict, playtest.PlaytestReport]) -> str:
     """A play-test report in plain words."""
-    verdict = "<b style='color:#1b7f3b'>The play-test passed.</b>" if r.get("ok") else \
+    ok = r.get("ok") if isinstance(r, dict) else r.ok
+    issues_list = r.get("issues", []) if isinstance(r, dict) else r.issues
+    seconds = r.get("seconds") if isinstance(r, dict) else r.seconds
+    frames = r.get("frames") if isinstance(r, dict) else r.frames
+    scene = r.get("scene") if isinstance(r, dict) else r.scene
+    pl = r.get("player", {}) if isinstance(r, dict) else r.player
+    fm = r.get("frame_ms", {}) if isinstance(r, dict) else r.frame_ms
+    cmp_ = r.get("compared") if isinstance(r, dict) else r.compared
+
+    verdict = "<b style='color:#1b7f3b'>The play-test passed.</b>" if ok else \
         "<b style='color:#b00020'>The play-test found problems:</b>"
-    issues = "".join(f"<li>{html.escape(i)}</li>" for i in r.get("issues", []))
-    pl, fm = r.get("player", {}), r.get("frame_ms", {})
-    facts = [f"Played {r.get('seconds')} seconds ({r.get('frames')} frames) of {html.escape(r.get('scene') or '?')}",
-             (f"The player ({html.escape(pl.get('name') or '?')}) walked {pl.get('moved_m')} m"
-              + (", jumped" if pl.get("jumped") else ", didn't jump") + (", fell off" if pl.get("fell") else ""))
-             if pl.get("found") else "No player found",
-             f"Game work per frame: {fm.get('avg')} ms on average, {fm.get('max')} ms at most (no drawing)"]
-    cmp_ = r.get("compared", {})
-    return (f"<p>{verdict}</p><ul>{issues}</ul><p>" + "<br>".join(facts) + "</p>"
-            f"<p><b>Since last time:</b> {html.escape(cmp_.get('summary', ''))}</p>")
+    issues = "".join(f"<li>{html.escape(str(i))}</li>" for i in (issues_list or []))
+
+    pl_dict = pl if isinstance(pl, dict) else {}
+    fm_dict = fm if isinstance(fm, dict) else {}
+
+    facts = [f"Played {seconds} seconds ({frames} frames) of {html.escape(str(scene or '?'))}",
+             (f"The player ({html.escape(str(pl_dict.get('name') or '?'))}) walked {pl_dict.get('moved_m')} m"
+              + (", jumped" if pl_dict.get("jumped") else ", didn't jump") + (", fell off" if pl_dict.get("fell") else ""))
+             if pl_dict.get("found") else "No player found",
+             f"Game work per frame: {fm_dict.get('avg')} ms on average, {fm_dict.get('max')} ms at most (no drawing)"]
+
+    comp_summary = ""
+    if cmp_:
+        if isinstance(cmp_, dict):
+            comp_summary = cmp_.get("summary", "")
+            new_errs = cmp_.get("new_errors", [])
+            fixed_errs = cmp_.get("fixed_errors", [])
+            delta = cmp_.get("performance_delta", 0.0)
+            is_slower = cmp_.get("slower", False)
+        else:
+            comp_summary = getattr(cmp_, "summary", "")
+            new_errs = getattr(cmp_, "new_errors", [])
+            fixed_errs = getattr(cmp_, "fixed_errors", [])
+            delta = getattr(cmp_, "performance_delta", 0.0)
+            is_slower = getattr(cmp_, "slower", False)
+
+        comp_details = []
+        if new_errs:
+            comp_details.append(f"<span style='color:#b00020'>+{len(new_errs)} new error{'s' if len(new_errs) != 1 else ''}</span>")
+        if fixed_errs:
+            comp_details.append(f"<span style='color:#1b7f3b'>{len(fixed_errs)} error{'s' if len(fixed_errs) != 1 else ''} fixed</span>")
+        if is_slower:
+            comp_details.append(f"<span style='color:#b00020'>slower ({delta:g}% slowdown)</span>")
+        elif delta < 0:
+            comp_details.append(f"<span style='color:#1b7f3b'>{abs(delta):g}% faster</span>")
+
+        detail_str = f" ({', '.join(comp_details)})" if comp_details else ""
+        comp_html = f"<p><b>Since last time:</b> {html.escape(comp_summary)}{detail_str}</p>"
+    else:
+        comp_html = ""
+
+    return (f"<p>{verdict}</p><ul>{issues}</ul><p>" + "<br>".join(facts) + "</p>" + comp_html)

@@ -645,7 +645,7 @@ def test_line_ends_are_the_same_on_windows_and_never_count_as_a_change(game):
     assert (game.root / "design/story.md").read_bytes() == b"# Story\nLine one.\nLine two.\n"
 
 
-def test_saving_a_draft_never_follows_a_link_left_in_the_folder(tmp_path):
+def test_saving_the_plan_never_follows_a_link_left_in_the_folder(tmp_path):
     from insaneprime.drafts import _write_json
     outside = tmp_path / "outside.txt"
     outside.write_text("keep me")
@@ -658,3 +658,179 @@ def test_saving_a_draft_never_follows_a_link_left_in_the_folder(tmp_path):
     _write_json(target, '{"tasks": []}')
     assert outside.read_text() == "keep me" and target.read_text() == '{"tasks": []}'
     assert not [p for p in target.parent.iterdir() if p.name.startswith(".tasks.json.")]
+
+
+def test_saving_a_draft_never_follows_a_link_left_in_the_folder(tmp_path):
+    test_saving_the_plan_never_follows_a_link_left_in_the_folder(tmp_path)
+
+
+def test_playtest_compare_identifies_new_and_fixed_errors_handling_line_shifts():
+    from insaneprime.playtest import PlaytestReport, compare
+
+    prev_report = PlaytestReport(
+        errors=[
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:10",
+            "SCRIPT ERROR: Null instance at res://scripts/main.gd:5",
+        ],
+        loaded=True,
+        frame_ms={"avg": 10.0},
+        ok=False,
+        at="2026-03-30T10:00:00Z",
+    )
+
+    curr_report = PlaytestReport(
+        errors=[
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:25",
+            "SCRIPT ERROR: New Error at res://scripts/enemy.gd:1",
+        ],
+        loaded=True,
+        frame_ms={"avg": 10.0},
+        ok=False,
+        at="2026-03-30T11:00:00Z",
+    )
+
+    comp = compare(curr_report, prev_report)
+    assert comp.new_errors == ["SCRIPT ERROR: New Error at res://scripts/enemy.gd:1"]
+    assert comp.fixed_errors == ["SCRIPT ERROR: Null instance at res://scripts/main.gd:5"]
+
+
+def test_playtest_compare_multiset_matching_prevents_error_dropping():
+    from insaneprime.playtest import PlaytestReport, compare
+
+    prev_report = PlaytestReport(
+        errors=[
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:10",
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:20",
+        ],
+        loaded=True,
+        frame_ms={"avg": 10.0},
+        ok=False,
+        at="2026-03-30T10:00:00Z",
+    )
+
+    curr_report = PlaytestReport(
+        errors=[
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:15",
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:25",
+            "SCRIPT ERROR: Parse Error at res://scripts/player.gd:35",
+        ],
+        loaded=True,
+        frame_ms={"avg": 10.0},
+        ok=False,
+        at="2026-03-30T11:00:00Z",
+    )
+
+    comp = compare(curr_report, prev_report)
+    assert len(comp.new_errors) == 1
+    assert comp.new_errors[0] == "SCRIPT ERROR: Parse Error at res://scripts/player.gd:35"
+    assert comp.fixed_errors == []
+
+
+def test_playtest_save_accepts_playtestreport_instance(game):
+    from insaneprime.playtest import PlaytestReport, _save, reports
+
+    rep = PlaytestReport(
+        at="2026-03-30T10:00:00Z",
+        seconds=10,
+        frames=600,
+        loaded=True,
+        scene="res://scenes/main.tscn",
+        frame_ms={"avg": 16.6},
+        errors=["SCRIPT ERROR: Oops"],
+        ok=False,
+    )
+    stamp = _save(game, rep)
+    saved = reports(game, 1)
+    assert len(saved) == 1
+    assert saved[0]["id"] == stamp
+    assert saved[0]["errors"] == ["SCRIPT ERROR: Oops"]
+
+
+def test_playtest_compare_performance_delta_and_slowdowns():
+    from insaneprime.playtest import PlaytestReport, compare
+
+    prev_report = PlaytestReport(
+        errors=[], loaded=True, frame_ms={"avg": 10.0}, ok=True, at="2026-03-30T10:00:00Z"
+    )
+
+    curr_slower = PlaytestReport(
+        errors=[], loaded=True, frame_ms={"avg": 12.0}, ok=True, at="2026-03-30T11:00:00Z"
+    )
+    comp_slower = compare(curr_slower, prev_report)
+    assert comp_slower.performance_delta == 20.0
+    assert comp_slower.perf_delta == 20.0
+    assert comp_slower.slower is True
+
+    curr_ok = PlaytestReport(
+        errors=[], loaded=True, frame_ms={"avg": 10.5}, ok=True, at="2026-03-30T11:00:00Z"
+    )
+    comp_ok = compare(curr_ok, prev_report)
+    assert comp_ok.performance_delta == 5.0
+    assert comp_ok.slower is False
+
+
+def test_workspace_get_playtest_reports_sorted_by_timestamp(game):
+    from insaneprime.workspace import Workspace, notes_path
+
+    pt_folder = notes_path(game.root, "playtests")
+    pt_folder.mkdir(parents=True, exist_ok=True)
+
+    r1 = {"id": "p1", "at": "2026-03-30T12:00:00Z", "errors": [], "ok": True}
+    r2 = {"id": "p2", "at": "2026-03-30T10:00:00Z", "errors": [], "ok": True}
+    r3 = {"id": "p3", "at": "2026-03-30T11:00:00Z", "errors": [], "ok": True}
+
+    (pt_folder / "file1.json").write_text(json.dumps(r1), encoding="utf-8")
+    (pt_folder / "file2.json").write_text(json.dumps(r2), encoding="utf-8")
+    (pt_folder / "file3.json").write_text(json.dumps(r3), encoding="utf-8")
+
+    reports = Workspace.get_playtest_reports(game)
+    timestamps = [r.get("at") for r in reports]
+    assert timestamps == [
+        "2026-03-30T10:00:00Z",
+        "2026-03-30T11:00:00Z",
+        "2026-03-30T12:00:00Z",
+    ]
+
+
+def test_studio_playtest_comparison_display(qapp, hub, tmp_path):
+    from insaneprime.ui.studio import InsanePrimeTab, report_html
+    from insaneprime.playtest import PlaytestReport, PlaytestComparison
+
+    tab = InsanePrimeTab(hub)
+    try:
+        p = hub.create("Playtest UI Game")
+        tab.load(str(p.root))
+        _wait(qapp, lambda: not tab._busy)
+
+        comp = PlaytestComparison(
+            first=False,
+            previous="2026-03-30T10:00:00Z",
+            new_errors=["SCRIPT ERROR: New Bug"],
+            fixed_errors=["SCRIPT ERROR: Old Bug"],
+            slower=True,
+            performance_delta=15.0,
+            summary="1 new error; 1 error fixed; slower: 12 ms a frame, was 10 ms",
+        )
+        rep = PlaytestReport(
+            id="test_pt",
+            at="2026-03-30T11:00:00Z",
+            seconds=5,
+            frames=300,
+            loaded=True,
+            scene="res://scenes/main.tscn",
+            frame_ms={"avg": 12.0, "max": 15.0},
+            player={"found": True, "name": "Player", "moved_m": 2.5, "jumped": False, "fell": False},
+            errors=["SCRIPT ERROR: New Bug"],
+            issues=["Godot printed: SCRIPT ERROR: New Bug"],
+            ok=False,
+            compared=comp,
+        )
+
+        tab._finished("playtest", rep)
+        html_text = tab.view.toHtml()
+        assert "Since last time:" in html_text
+        assert "+1 new error" in html_text
+        assert "1 error fixed" in html_text
+        assert "slower" in html_text
+    finally:
+        tab.shutdown()
