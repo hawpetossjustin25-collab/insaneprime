@@ -199,8 +199,22 @@ def openai_schema(schema):
     return schema
 
 
-def _missing(got: dict, schema: dict) -> list[str]:
-    return [k for k in schema.get("required", []) if k not in got]
+TYPES = {"OBJECT": dict, "ARRAY": list, "STRING": str, "BOOLEAN": bool, "INTEGER": int, "NUMBER": (int, float)}
+
+
+def fits(value, schema: dict) -> bool:
+    """Ergo's json_object mode only promises JSON, so the answer is checked against the schema: "false" is no BOOLEAN."""
+    kind = str(schema.get("type", "")).upper()
+    want = TYPES.get(kind)
+    if want is not None and (not isinstance(value, want) or (kind != "BOOLEAN" and isinstance(value, bool))):
+        return False
+    if kind == "OBJECT":
+        props = schema.get("properties", {})
+        return all(k in value for k in schema.get("required", [])) and \
+            all(fits(v, props[k]) for k, v in value.items() if k in props)
+    if kind == "ARRAY" and "items" in schema:
+        return all(fits(v, schema["items"]) for v in value)
+    return True
 
 
 class Ergo:
@@ -247,7 +261,7 @@ class Ergo:
                 try:
                     text = json.loads(raw)["choices"][0]["message"].get("content") or ""
                     got = json.loads(text[text.find("{"): text.rfind("}") + 1])
-                    if not isinstance(got, dict) or _missing(got, schema):
+                    if not isinstance(got, dict) or not fits(got, schema):
                         raise ValueError("not the asked object")
                     return got
                 except (KeyError, IndexError, TypeError, ValueError):

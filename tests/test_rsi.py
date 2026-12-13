@@ -661,6 +661,10 @@ def test_ergo_writes_json_in_us_east_2_with_the_schema_and_rereads_a_bad_answer(
     with pytest.raises(llm.LLMError) as err:
         llm.Ergo("k", http=http).json("s", "p", PICK)  # "why" and "goal" are required
     assert err.value.kind == "bad"
+    http, calls = _ergo_http((200, '{"approve": "false", "problems": []}'), (200, '{"approve": false, "problems": []}'))
+    assert llm.Ergo("k", http=http).json("s", "p", REVIEW) == {"approve": False, "problems": []} and len(calls) == 2
+    assert not llm.fits({"files": [{"path": "a"}], "summary": "s"}, EDIT)
+    assert not llm.fits({"approve": 1, "problems": []}, REVIEW) and llm.fits({"read": ["a"]}, READ)
 
 
 def test_ergo_refusals_throttling_long_prompts_and_its_call_budget():
