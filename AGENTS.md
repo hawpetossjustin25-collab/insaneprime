@@ -40,7 +40,9 @@ scripts/install_windows.ps1   install + OneDrive desktop icon      scripts/packa
   demand): picks one improvement (a failing suite first, then the owner's open issues labelled `rsi`, then the
   goals in `.rsi.json`, then every other run a project found on GitHub by `scout_queries`, else Gemini's own idea),
   first writes a deep doc for it (`docs/rsi/<job>.md`: what it is, the code structure, how the code is written,
-  and build stages with their tests; protected from the LLM's edits), builds the next unticked stage of it
+  and build stages with their tests and to-do lists; protected from the LLM's edits), has the whole plan reviewed
+  before any code (`plan_doc`: a plan with problems is rewritten, up to `MAX_DOC_REWRITES` times, else the round
+  fails), has the model explain how the stage is built in code (`explain_stage`, saved in the doc), builds the next unticked stage of it
   in a clean git worktree, runs the full suite and feeds failures back (fresh copy every `fresh_every`
   tries, `max_attempts` in all), then gates (protected files, no tests removed, a new test required, size, secrets)
   and a second Gemini review. The `improve` job has only read access; the commit goes as a git bundle to `verify` (full suite, no secrets) and then `ship` (git only, never runs the commit's code) pushes it if main hasn't moved and starts the update workflow. A goal counts as done only when its commit is in main's history. Code may be
