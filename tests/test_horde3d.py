@@ -177,8 +177,8 @@ def test_reads_the_last_report_line_after_engine_logs():
 # ---- the real engine ------------------------------------------------------------------------------------------------
 def _h3dcheck(*args):
     env = dict(os.environ, LD_LIBRARY_PATH=KIT)
-    r = subprocess.run([str(Path(KIT) / f"h3dcheck{EXE}"), *args], capture_output=True, text=True, timeout=120,
-                       env=env)
+    r = subprocess.run([*horde3d.program(Path(KIT), "h3dcheck"), *args], capture_output=True, text=True,
+                       timeout=120, env=env)
     return r.returncode, horde3d._last_json(r.stdout)
 
 
@@ -646,7 +646,12 @@ def test_real_h3dkit_and_the_programs_draw_the_same_model(tmp_path):
     lib = Horde3DControl(KIT, timeout_s=120).check_model(glb, tmp_path / "lib")
     if lib["no_gpu"]:
         pytest.skip(f"no OpenGL screen here: {lib['why']}")
-    exe = Horde3DControl(str(programs), timeout_s=120).check_model(glb, tmp_path / "exe")
+    try:
+        exe = Horde3DControl(str(programs), timeout_s=120).check_model(glb, tmp_path / "exe")
+    except OSError as e:
+        if getattr(e, "winerror", None) == 4551:
+            pytest.skip("Windows Smart App Control blocks the kit's programs here (h3dkit is why it has one)")
+        raise
     assert lib["ok"] and exe["ok"], (lib, exe)
     for k in ("size", "coverage", "brightness", "device", "loaded"):
         assert lib[k] == exe[k], k
