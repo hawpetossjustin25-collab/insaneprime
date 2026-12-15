@@ -3,7 +3,8 @@
     python horde3d/build_kit.py --out DIR [--source CHECKOUT] [--zip]
 
 It clones Horde3D at the pinned release tag and commit (or uses --source, which must be at that commit), builds
-the engine, ColladaConv and h3dcheck with CMake (C++14), installs them with Horde3D's pipelines and shaders into
+the engine, ColladaConv and h3dcheck with CMake (C++14), plus h3dkit (both of them as one library that Python
+loads, for Windows computers whose Smart App Control blocks the unsigned programs), installs them with Horde3D's pipelines and shaders into
 DIR/horde3d, and with --zip also writes DIR/horde3d-kit-<platform>.zip and its SHA-256 next to it."""
 from __future__ import annotations
 
@@ -52,7 +53,8 @@ def build(out: Path, src: Path) -> Path:
     for extra in ("include", "lib"):  # Horde3D's own SDK install; the checker doesn't need it
         shutil.rmtree(kit / extra, ignore_errors=True)
     exe = ".exe" if sys.platform == "win32" else ""
-    missing = [n for n in (f"h3dcheck{exe}", f"ColladaConv{exe}", "Content/pipelines/forward.pipeline.xml",
+    lib = "h3dkit.dll" if sys.platform == "win32" else "h3dkit.so"
+    missing = [n for n in (f"h3dcheck{exe}", f"ColladaConv{exe}", lib, "Content/pipelines/forward.pipeline.xml",
                            "Content/shaders/model.shader", "HORDE3D-LICENSE.txt") if not (kit / n).is_file()]
     if missing:
         sys.exit(f"the kit is missing {', '.join(missing)}")

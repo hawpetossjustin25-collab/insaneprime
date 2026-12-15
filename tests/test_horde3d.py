@@ -587,3 +587,62 @@ def test_a_triangle_whose_joints_disagree_is_turned_only_if_its_face_really_flip
     assert not horde3d._turned(raw, raw, [same, same, wide_flip], [False, False, True], [0, 1, 2])
     assert horde3d._turned(raw, raw, [flip_x] * 3, [True] * 3, [0, 1, 2])
     assert not horde3d._turned(raw, raw, [same] * 3, [False] * 3, [0, 1, 2])
+
+
+# ---- h3dkit: the kit's programs inside Python (Smart App Control) --------------------------------------------------
+RUNNER = Path(horde3d.__file__).with_name("horde3d_run.py")
+
+
+def test_a_kit_with_h3dkit_runs_its_programs_inside_python(tmp_path):
+    (tmp_path / f"h3dcheck{EXE}").write_text("x")
+    assert horde3d.program(tmp_path, "h3dcheck") == [str(tmp_path / f"h3dcheck{EXE}")]
+    (tmp_path / horde3d.LIB).write_text("x")
+    assert horde3d.program(tmp_path, "ColladaConv") == [horde3d.python_exe(), str(RUNNER), str(tmp_path),
+                                                        "ColladaConv"]
+
+
+def test_pythonw_hands_the_kit_to_its_console_python(tmp_path, monkeypatch):
+    (tmp_path / "python.exe").write_text("x")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "pythonw.exe"))
+    assert horde3d.python_exe() == str(tmp_path / "python.exe")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python3"))
+    assert horde3d.python_exe() == str(tmp_path / "python3")
+
+
+def test_the_runner_refuses_other_programs_and_says_when_h3dkit_is_missing(tmp_path):
+    r = subprocess.run([sys.executable, str(RUNNER), str(tmp_path), "cmd"], capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 2 and "usage" in r.stderr
+    r = subprocess.run([sys.executable, str(RUNNER), str(tmp_path), "h3dcheck"], capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 3 and horde3d.LIB in r.stderr
+
+
+needs_lib = pytest.mark.skipif(not KIT or not (Path(KIT) / horde3d.LIB).is_file(),
+                               reason="the Horde3D kit here has no h3dkit")
+
+
+@needs_lib
+def test_real_h3dkit_and_the_programs_draw_the_same_model(tmp_path):
+    import shutil
+    programs = tmp_path / "programs"
+    shutil.copytree(KIT, programs)
+    (programs / horde3d.LIB).unlink()
+    glb = make_glb(tmp_path / "crate.glb", nodes=[{"mesh": 0, "name": "Crate", "scale": [1, 2, 0.5]}])
+    lib = Horde3DControl(KIT, timeout_s=120).check_model(glb, tmp_path / "lib")
+    if lib["no_gpu"]:
+        pytest.skip(f"no OpenGL screen here: {lib['why']}")
+    exe = Horde3DControl(str(programs), timeout_s=120).check_model(glb, tmp_path / "exe")
+    assert lib["ok"] and exe["ok"], (lib, exe)
+    for k in ("size", "coverage", "brightness", "device", "loaded"):
+        assert lib[k] == exe[k], k
+    geo = [(tmp_path / w / "models" / "crate" / "crate.geo").read_bytes() for w in ("lib", "exe")]
+    assert geo[0][:4] == b"H3DG" and len(geo[0]) == len(geo[1])  # same vertices and triangles
+
+
+@needs_lib
+def test_real_h3dkit_passes_the_program_exit_code_and_report(tmp_path):
+    r = subprocess.run([sys.executable, str(RUNNER), KIT, "h3dcheck", "--scene", "x.scene.xml"],
+                       capture_output=True, text=True, timeout=120)
+    rep = horde3d._last_json(r.stdout)
+    assert r.returncode == 2 and rep["ok"] is False and "--content" in rep["why"]
