@@ -58,7 +58,9 @@ python -m insaneprime.apps horde3d_check '{"model": "assets/export/crate.glb"}'
 
 The kit lives in `%LOCALAPPDATA%\InsanePrimeStudio\horde3d` (`~/tools/horde3d` on Linux, or `INSANEPRIME_HORDE3D`).
 CI builds the Windows kit on every change and keeps it as the `horde3d-kit-win-x64` artifact. Drawing needs an
-OpenGL 2 screen; without one `h3dcheck` exits 2 and the drawing tests are skipped. Screenshots are kept in
+OpenGL 2 screen; without one `h3dcheck` exits 2 and the drawing tests are skipped. The kit also has `h3dkit` (both programs as one
+library). When it's there, `insaneprime/apps/horde3d_run.py` loads it into Python and runs the programs from it,
+because Windows Smart App Control blocks the unsigned programs but lets Python load the library. Screenshots are kept in
 `%LOCALAPPDATA%\InsanePrime\horde3d_checks`.
 
 ## Always improving, always up to date
